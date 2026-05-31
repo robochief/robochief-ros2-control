@@ -71,15 +71,8 @@ def generate_launch_description():
     robot_description = {'robot_description': robot_description_content}
 
     controllers_yaml = os.path.join(pkg, 'config', 'controllers.yaml')
-    rviz_config = os.path.join(pkg, 'config', 'planner.rviz')
-
-    # Arena bounds shared across all nodes (20 m × 10 m, origin-centred).
-    arena_params = {
-        'arena_x_min': -10.0,
-        'arena_x_max':  10.0,
-        'arena_y_min':  -5.0,
-        'arena_y_max':   5.0,
-    }
+    rviz_config      = os.path.join(pkg, 'config', 'planner.rviz')
+    arena_yaml       = os.path.join(pkg, 'config', 'arena.yaml')
 
     robot_state_publisher_node = Node(
         package='robot_state_publisher',
@@ -121,7 +114,7 @@ def generate_launch_description():
         executable='safety.py',
         name='arena_boundary',
         output='screen',
-        parameters=[arena_params],
+        parameters=[arena_yaml],
     )
 
     rviz_node = Node(
@@ -139,7 +132,7 @@ def generate_launch_description():
         namespace=node_namespace,
         output='screen',
         condition=IfCondition(use_planner),
-        parameters=[{
+        parameters=[arena_yaml, {
             'control_rate': 50.0,
             'lookahead_dist': 0.5,
             'kp_pos': 1.5,
@@ -159,7 +152,6 @@ def generate_launch_description():
             'vicon_topic': vicon_topic,
             'cmd_vel_topic': cmd_vel_topic,
             'goal_pose_topic': goal_pose_topic,
-            **arena_params,
         }],
     )
 
@@ -170,7 +162,7 @@ def generate_launch_description():
         namespace=node_namespace,
         output='screen',
         condition=IfCondition(use_wp_follower),
-        parameters=[{
+        parameters=[arena_yaml, {
             'control_rate':           50.0,
             'lookahead_dist':          0.5,
             'kp_pos':                  1.5,
@@ -190,7 +182,6 @@ def generate_launch_description():
             'vicon_topic':          vicon_topic,
             'cmd_vel_topic':        cmd_vel_topic,
             'goal_pose_topic':      goal_pose_topic,
-            **arena_params,
         }],
     )
 
