@@ -1,0 +1,25 @@
+# Large figure-8 for high-speed trajectory tracking (fits 18x7 m arena).
+#
+# Lissajous: x(t)=8.0*sin(t), y(t)=3.0*sin(2t), t in [0,2pi].
+# Footprint 16 x 6 m, inside arena x=[-9,9] y=[-3.5,3.5] with margin.
+# C2 periodic spline; min radius ~1.7 m -> ~4 m/s at the loop tips,
+# peak ~9 m/s on the straight origin crossings. Start the robot at (0,0).
+
+waypoints:
+  - {x:   0.000, y:   0.000, yaw:   0.6435}   # t = 0.00
+  - {x:   3.061, y:   2.121, yaw:   0.5211}   # t = 0.39
+  - {x:   5.657, y:   3.000, yaw:   0.0000}   # t = 0.79
+  - {x:   7.391, y:   2.121, yaw:  -0.9457}   # t = 1.18
+  - {x:   8.000, y:   0.000, yaw:  -1.5708}   # t = 1.57
+  - {x:   7.391, y:  -2.121, yaw:  -2.1959}   # t = 1.96
+  - {x:   5.657, y:  -3.000, yaw:  -3.1416}   # t = 2.36
+  - {x:   3.061, y:  -2.121, yaw:   2.6205}   # t = 2.75
+  - {x:   0.000, y:   0.000, yaw:   2.4981}   # t = 3.14
+  - {x:  -3.061, y:   2.121, yaw:   2.6205}   # t = 3.53
+  - {x:  -5.657, y:   3.000, yaw:   3.1416}   # t = 3.93
+  - {x:  -7.391, y:   2.121, yaw:  -2.1959}   # t = 4.32
+  - {x:  -8.000, y:   0.000, yaw:  -1.5708}   # t = 4.71
+  - {x:  -7.391, y:  -2.121, yaw:  -0.9457}   # t = 5.11
+  - {x:  -5.657, y:  -3.000, yaw:  -0.0000}   # t = 5.50
+  - {x:  -3.061, y:  -2.121, yaw:   0.5211}   # t = 5.89
+  - {x:   0.000, y:   0.000, yaw:   0.6435}   # t = 6.28
