@@ -36,6 +36,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, Twist, PoseStamped
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Float64
 from visualization_msgs.msg import Marker, MarkerArray
 import tf_transformations
 
@@ -131,6 +132,7 @@ class WaypointFollowerNode(Node):
         # ── Shared pose state (written by ROS thread) ────────────────────
         self._pose_lock = threading.Lock()
         self._x = self._y = self._yaw = 0.0
+        self._odom_vx = self._odom_vy = 0.0
         self._pose_ready = False
 
         # ── Path state (written by Qt thread via plan()) ─────────────────
@@ -165,6 +167,19 @@ class WaypointFollowerNode(Node):
         self._pub_viz = self.create_publisher(MarkerArray, '/plan', 10)
 
         self.create_timer(self._dt, self._control_loop)
+
+        _diag_signals = [
+            'pos_error', 'heading_error',
+            'cross_track_error', 'along_track_error',
+            'raw_vx', 'raw_vy',
+            'cmd_vx', 'cmd_vy', 'cmd_wz',
+            'odom_vx', 'odom_vy',
+        ]
+        self._diag = {
+            s: self.create_publisher(Float64, f'control_diagnostics/{s}', 10)
+            for s in _diag_signals
+        }
+
         self.get_logger().info(f'wp_follower started. Pose source: {pose_topic}')
 
     # ── Properties ──────────────────────────────────────────────────────
@@ -189,6 +204,8 @@ class WaypointFollowerNode(Node):
             q = msg.pose.pose.orientation
             _, _, self._yaw = tf_transformations.euler_from_quaternion(
                 [q.x, q.y, q.z, q.w])
+            self._odom_vx = msg.twist.twist.linear.x
+            self._odom_vy = msg.twist.twist.linear.y
             self._pose_ready = True
 
     def in_bounds(self, x: float, y: float) -> bool:
@@ -380,11 +397,58 @@ class WaypointFollowerNode(Node):
         raw_wz = max(-self._w_max, min(self._w_max,
                      self._kp_hdg * _wrap_angle(ref_yaw - yaw)))
 
+        cmd_vx = self._sx.step(raw_vx, self._dt)
+        cmd_vy = self._sy.step(raw_vy, self._dt)
+        cmd_wz = self._sr.step(raw_wz, self._dt)
+
         twist = Twist()
-        twist.linear.x  = self._sx.step(raw_vx, self._dt)
-        twist.linear.y  = self._sy.step(raw_vy, self._dt)
-        twist.angular.z = self._sr.step(raw_wz, self._dt)
+        twist.linear.x  = cmd_vx
+        twist.linear.y  = cmd_vy
+        twist.angular.z = cmd_wz
         self._pub_cmd.publish(twist)
+        self._publish_diagnostics(
+            px, py, pyaw, arc_idx,
+            cx, cy, cyaw, x, y, yaw,
+            raw_vx, raw_vy, cmd_vx, cmd_vy, cmd_wz)
+
+    # ── Diagnostics ──────────────────────────────────────────────────────
+
+    def _publish_diagnostics(
+        self,
+        px: np.ndarray, py: np.ndarray, pyaw: np.ndarray, arc_idx: int,
+        cx: float, cy: float, cyaw: float,
+        x: float, y: float, yaw: float,
+        raw_vx: float, raw_vy: float,
+        cmd_vx: float, cmd_vy: float, cmd_wz: float,
+    ) -> None:
+        def _pub(name: str, val: float) -> None:
+            msg = Float64()
+            msg.data = float(val)
+            self._diag[name].publish(msg)
+
+        _pub('pos_error',    math.hypot(cx - x, cy - y))
+        _pub('heading_error', _wrap_angle(cyaw - yaw))
+
+        if arc_idx < len(px):
+            ph = float(pyaw[arc_idx])
+            ex = x - float(px[arc_idx])
+            ey = y - float(py[arc_idx])
+            _pub('cross_track_error', -math.sin(ph) * ex + math.cos(ph) * ey)
+            _pub('along_track_error',  math.cos(ph) * ex + math.sin(ph) * ey)
+        else:
+            _pub('cross_track_error', 0.0)
+            _pub('along_track_error', 0.0)
+
+        with self._pose_lock:
+            ovx, ovy = self._odom_vx, self._odom_vy
+
+        _pub('raw_vx',  raw_vx)
+        _pub('raw_vy',  raw_vy)
+        _pub('cmd_vx',  cmd_vx)
+        _pub('cmd_vy',  cmd_vy)
+        _pub('cmd_wz',  cmd_wz)
+        _pub('odom_vx', ovx)
+        _pub('odom_vy', ovy)
 
     # ── Visualisation ────────────────────────────────────────────────────
 

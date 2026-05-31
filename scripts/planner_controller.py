@@ -10,6 +10,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, Twist, PoseStamped
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Float64
 from visualization_msgs.msg import Marker, MarkerArray
 import tf_transformations
 
@@ -123,6 +124,8 @@ class PlannerController(Node):
         self._x = 0.0
         self._y = 0.0
         self._yaw = 0.0
+        self._odom_vx = 0.0
+        self._odom_vy = 0.0
         self._odom_ready = False
 
         # --- Path state ---
@@ -172,6 +175,26 @@ class PlannerController(Node):
         self._timer = self.create_timer(self._dt, self._control_loop)
         self._log_tick = 0
 
+        # Diagnostics — one Float64 topic per signal, relative so they
+        # respect the node namespace. Subscribe in PlotJuggler for PID analysis.
+        _diag_signals = [
+            'pos_error',        # distance robot → carrot
+            'heading_error',    # yaw error (rad)
+            'cross_track_error',# lateral deviation from path (m)
+            'along_track_error',# longitudinal deviation from path (m)
+            'raw_vx',           # P-controller output before smoother
+            'raw_vy',
+            'cmd_vx',           # smoother output (sent to /cmd_vel)
+            'cmd_vy',
+            'cmd_wz',
+            'odom_vx',          # actual body-frame velocity from odometry
+            'odom_vy',
+        ]
+        self._diag = {
+            s: self.create_publisher(Float64, f'control_diagnostics/{s}', 10)
+            for s in _diag_signals
+        }
+
         self.get_logger().info('PlannerController started.')
 
     # ------------------------------------------------------------------
@@ -185,6 +208,8 @@ class PlannerController(Node):
         _, _, yaw = tf_transformations.euler_from_quaternion(
             [q.x, q.y, q.z, q.w])
         self._yaw = yaw
+        self._odom_vx = msg.twist.twist.linear.x
+        self._odom_vy = msg.twist.twist.linear.y
         self._odom_ready = True
 
     def _goal_cb(self, msg: PoseStamped) -> None:
@@ -354,6 +379,7 @@ class PlannerController(Node):
         raw_wz = self._kp_heading * _wrap_angle(target_yaw - self._yaw)
         raw_wz = max(-self._max_ang_vel, min(self._max_ang_vel, raw_wz))
 
+        saved_raw_vx, saved_raw_vy = raw_vx, raw_vy
         cmd_vx = self._smoother_vx.step(raw_vx, self._dt)
         cmd_vy = self._smoother_vy.step(raw_vy, self._dt)
         cmd_wz = self._smoother_wz.step(raw_wz, self._dt)
@@ -363,6 +389,8 @@ class PlannerController(Node):
         twist.linear.y = cmd_vy
         twist.angular.z = cmd_wz
         self._pub_cmd.publish(twist)
+        self._publish_diagnostics(cx, cy, cyaw, saved_raw_vx, saved_raw_vy,
+                                  cmd_vx, cmd_vy, cmd_wz)
 
         if self._log_tick % int(self._rate) == 0:
             self.get_logger().info(
@@ -372,6 +400,41 @@ class PlannerController(Node):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _publish_diagnostics(
+        self,
+        cx: float, cy: float, cyaw: float,
+        raw_vx: float, raw_vy: float,
+        cmd_vx: float, cmd_vy: float, cmd_wz: float,
+    ) -> None:
+        def _pub(name: str, val: float) -> None:
+            msg = Float64()
+            msg.data = float(val)
+            self._diag[name].publish(msg)
+
+        _pub('pos_error',  math.hypot(cx - self._x, cy - self._y))
+        _pub('heading_error', _wrap_angle(cyaw - self._yaw))
+
+        # Cross-track and along-track errors at nearest path point.
+        if self._path_x is not None and self._arc_idx < len(self._path_x):
+            nx = float(self._path_x[self._arc_idx])
+            ny = float(self._path_y[self._arc_idx])
+            ph = float(self._path_yaw[self._arc_idx])
+            ex = self._x - nx
+            ey = self._y - ny
+            _pub('cross_track_error', -math.sin(ph) * ex + math.cos(ph) * ey)
+            _pub('along_track_error',  math.cos(ph) * ex + math.sin(ph) * ey)
+        else:
+            _pub('cross_track_error', 0.0)
+            _pub('along_track_error', 0.0)
+
+        _pub('raw_vx',  raw_vx)
+        _pub('raw_vy',  raw_vy)
+        _pub('cmd_vx',  cmd_vx)
+        _pub('cmd_vy',  cmd_vy)
+        _pub('cmd_wz',  cmd_wz)
+        _pub('odom_vx', self._odom_vx)
+        _pub('odom_vy', self._odom_vy)
 
     def _publish_zero(self) -> None:
         self._smoother_vx.reset()
