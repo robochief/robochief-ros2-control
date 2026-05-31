@@ -134,23 +134,24 @@ def generate_launch_description():
         condition=IfCondition(use_planner),
         parameters=[arena_yaml, {
             'control_rate':            50.0,
-            # --- High-speed tuning (target: 10 m/s) ---
-            # Effective speed ≈ kp_pos × lookahead_dist.
-            # 2.0 m lookahead × kp_pos 5.0 = 10 m/s command at the carrot.
-            'lookahead_dist':           2.0,
-            'kp_pos':                   5.0,
-            'kp_heading':               4.0,   # tighter heading at speed
-            'max_linear_vel':          10.0,
-            'max_angular_vel':          6.0,
-            'max_linear_acc':          10.0,   # reach top speed in ~1 s
-            'max_angular_acc':          8.0,
-            'max_linear_jerk':         20.0,
-            'max_angular_jerk':        30.0,
+            # --- Moderate high-speed tuning (target: 6 m/s) ---
+            # kp_pos × lookahead_dist ≈ effective speed at carrot.
+            # 4.0 × 1.5 m = 6 m/s, clipped by max_linear_vel.
+            'lookahead_dist':           1.5,
+            'kp_pos':                   4.0,
+            'kp_heading':               3.0,
+            'max_linear_vel':           6.0,
+            'max_angular_vel':          4.0,
+            # Slow acceleration to limit wheel slip on omni rollers.
+            'max_linear_acc':           3.0,   # ~2 s to top speed
+            'max_angular_acc':          4.0,
+            'max_linear_jerk':          6.0,   # gentle torque onset
+            'max_angular_jerk':        15.0,
             # --- Path & tolerance ---
-            'goal_tolerance_pos':       0.1,   # looser at high speed
+            'goal_tolerance_pos':       0.08,
             'goal_tolerance_heading':   0.1,
-            'spline_tension':           0.6,   # smoother curves at speed
-            'num_path_points':          500,   # finer path resolution
+            'spline_tension':           0.5,
+            'num_path_points':          500,
             'use_vicon': False,
             'odom_topic': odom_topic,
             'vicon_topic': vicon_topic,
@@ -168,20 +169,20 @@ def generate_launch_description():
         condition=IfCondition(use_wp_follower),
         parameters=[arena_yaml, {
             'control_rate':            50.0,
-            # --- High-speed tuning (target: 10 m/s) ---
-            'lookahead_dist':           2.0,
-            'kp_pos':                   5.0,
-            'kp_heading':               4.0,
-            'max_linear_vel':          10.0,
-            'max_angular_vel':          6.0,
-            'max_linear_acc':          10.0,
-            'max_angular_acc':          8.0,
-            'max_linear_jerk':         20.0,
-            'max_angular_jerk':        30.0,
-            'goal_tolerance_pos':       0.1,
+            # --- Moderate high-speed tuning (target: 6 m/s) ---
+            'lookahead_dist':           1.5,
+            'kp_pos':                   4.0,
+            'kp_heading':               3.0,
+            'max_linear_vel':           6.0,
+            'max_angular_vel':          4.0,
+            'max_linear_acc':           3.0,
+            'max_angular_acc':          4.0,
+            'max_linear_jerk':          6.0,
+            'max_angular_jerk':        15.0,
+            'goal_tolerance_pos':       0.08,
             'goal_tolerance_heading':   0.1,
-            'spline_tension':           0.6,
-            'pts_per_segment':          150,   # finer segments at speed
+            'spline_tension':           0.5,
+            'pts_per_segment':          150,
             'use_vicon':             False,
             'odom_topic':           odom_topic,
             'vicon_topic':          vicon_topic,
