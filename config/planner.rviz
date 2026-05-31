@@ -146,6 +146,7 @@ Visualization Manager:
       Enabled: true
       Name: MarkerArray
       Namespaces:
+        arena: true
         planner: true
         wp_follower: true
       Topic:

@@ -98,6 +98,10 @@ class PlannerController(Node):
         self.declare_parameter('vicon_topic', '/odom_vicon')
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
         self.declare_parameter('goal_pose_topic', '/goal_pose')
+        self.declare_parameter('arena_x_min', -10.0)
+        self.declare_parameter('arena_x_max',  10.0)
+        self.declare_parameter('arena_y_min',  -5.0)
+        self.declare_parameter('arena_y_max',   5.0)
 
         p = self.get_parameter
         self._rate = p('control_rate').value
@@ -110,6 +114,10 @@ class PlannerController(Node):
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
         self._n_pts = p('num_path_points').value
+        self._arena = (
+            p('arena_x_min').value, p('arena_x_max').value,
+            p('arena_y_min').value, p('arena_y_max').value,
+        )
 
         # --- Odometry state ---
         self._x = 0.0
@@ -189,6 +197,13 @@ class PlannerController(Node):
             [q.x, q.y, q.z, q.w])
         gx = msg.pose.position.x
         gy = msg.pose.position.y
+
+        x_min, x_max, y_min, y_max = self._arena
+        if not (x_min <= gx <= x_max and y_min <= gy <= y_max):
+            self.get_logger().warn(
+                f'Goal ({gx:.2f}, {gy:.2f}) is outside arena bounds '
+                f'x=[{x_min}, {x_max}] y=[{y_min}, {y_max}] — rejected.')
+            return
 
         self.get_logger().info(
             f'New goal: ({gx:.2f}, {gy:.2f}, '

@@ -107,6 +107,10 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('vicon_topic',    '/odom_vicon')
         self.declare_parameter('cmd_vel_topic',    '/cmd_vel')
         self.declare_parameter('goal_pose_topic', '/goal_pose')
+        self.declare_parameter('arena_x_min', -10.0)
+        self.declare_parameter('arena_x_max',  10.0)
+        self.declare_parameter('arena_y_min',  -5.0)
+        self.declare_parameter('arena_y_max',   5.0)
 
         p = self.get_parameter
         self._dt      = 1.0 / p('control_rate').value
@@ -119,6 +123,10 @@ class WaypointFollowerNode(Node):
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
         self._n_seg   = int(p('pts_per_segment').value)
+        self._arena = (
+            p('arena_x_min').value, p('arena_x_max').value,
+            p('arena_y_min').value, p('arena_y_max').value,
+        )
 
         # ── Shared pose state (written by ROS thread) ────────────────────
         self._pose_lock = threading.Lock()
@@ -183,11 +191,26 @@ class WaypointFollowerNode(Node):
                 [q.x, q.y, q.z, q.w])
             self._pose_ready = True
 
+    def in_bounds(self, x: float, y: float) -> bool:
+        x_min, x_max, y_min, y_max = self._arena
+        return x_min <= x <= x_max and y_min <= y <= y_max
+
+    @property
+    def arena(self) -> tuple[float, float, float, float]:
+        return self._arena
+
     def _goal_cb(self, msg: PoseStamped) -> None:
         q = msg.pose.orientation
         _, _, yaw = tf_transformations.euler_from_quaternion(
             [q.x, q.y, q.z, q.w])
-        self._on_goal_cb(msg.pose.position.x, msg.pose.position.y, yaw)
+        x, y = msg.pose.position.x, msg.pose.position.y
+        if not self.in_bounds(x, y):
+            x_min, x_max, y_min, y_max = self._arena
+            self.get_logger().warn(
+                f'Waypoint ({x:.2f}, {y:.2f}) outside arena '
+                f'x=[{x_min}, {x_max}] y=[{y_min}, {y_max}] — rejected.')
+            return
+        self._on_goal_cb(x, y, yaw)
 
     # ── Path planning ────────────────────────────────────────────────────
 
@@ -553,17 +576,26 @@ class WaypointPanel(QWidget):
                 data = yaml.safe_load(f)
             raw = data.get('waypoints', [])
             wps: list[tuple[float, float, float]] = []
+            skipped = 0
             for wp in raw:
                 x   = float(wp['x'])
                 y   = float(wp['y'])
                 yaw = float(wp['yaw']) if 'yaw' in wp else math.nan
-                wps.append((x, y, yaw))
+                if self._node.in_bounds(x, y):
+                    wps.append((x, y, yaw))
+                else:
+                    skipped += 1
             self._waypoints = wps
             self._lbl_yaml.setText(os.path.basename(path))
             self._lbl_yaml.setStyleSheet('color: #27ae60; font-style: normal;')
             self._refresh_table()
             self._replan_preview()
-            self._update_status(f'{len(wps)} waypoint(s) loaded — press START.')
+            msg = f'{len(wps)} waypoint(s) loaded — press START.'
+            if skipped:
+                msg += f'  ({skipped} outside arena, skipped)'
+                self._update_status(msg, '#e67e22')
+            else:
+                self._update_status(msg)
         except Exception as exc:
             self._update_status(f'YAML error: {exc}', '#c0392b')
 
@@ -571,6 +603,13 @@ class WaypointPanel(QWidget):
 
     def _on_goal_received(self, x: float, y: float, yaw: float) -> None:
         if self._rb_yaml.isChecked() or self._node.is_running:
+            return
+        # Bounds check is already enforced in the ROS _goal_cb, but the signal
+        # is emitted before that check so we guard here too.
+        if not self._node.in_bounds(x, y):
+            x_min, x_max, y_min, y_max = self._node.arena
+            self._update_status(
+                f'({x:.2f}, {y:.2f}) is outside arena — rejected.', '#c0392b')
             return
         self._waypoints.append((x, y, yaw))
         self._refresh_table()

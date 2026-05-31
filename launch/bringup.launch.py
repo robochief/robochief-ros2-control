@@ -73,6 +73,14 @@ def generate_launch_description():
     controllers_yaml = os.path.join(pkg, 'config', 'controllers.yaml')
     rviz_config = os.path.join(pkg, 'config', 'planner.rviz')
 
+    # Arena bounds shared across all nodes (20 m × 10 m, origin-centred).
+    arena_params = {
+        'arena_x_min': -10.0,
+        'arena_x_max':  10.0,
+        'arena_y_min':  -5.0,
+        'arena_y_max':   5.0,
+    }
+
     robot_state_publisher_node = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
@@ -106,6 +114,14 @@ def generate_launch_description():
         executable='spawner',
         arguments=['omni_drive_controller', '--controller-manager', '/controller_manager'],
         output='screen',
+    )
+
+    arena_boundary_node = Node(
+        package='robochief_ros2_control',
+        executable='safety.py',
+        name='arena_boundary',
+        output='screen',
+        parameters=[arena_params],
     )
 
     rviz_node = Node(
@@ -143,6 +159,7 @@ def generate_launch_description():
             'vicon_topic': vicon_topic,
             'cmd_vel_topic': cmd_vel_topic,
             'goal_pose_topic': goal_pose_topic,
+            **arena_params,
         }],
     )
 
@@ -173,6 +190,7 @@ def generate_launch_description():
             'vicon_topic':          vicon_topic,
             'cmd_vel_topic':        cmd_vel_topic,
             'goal_pose_topic':      goal_pose_topic,
+            **arena_params,
         }],
     )
 
@@ -191,6 +209,7 @@ def generate_launch_description():
                 on_exit=[omni_drive_controller_spawner],
             )
         ),
+        arena_boundary_node,
         rviz_node,
         planner_node,
         wp_follower_node,

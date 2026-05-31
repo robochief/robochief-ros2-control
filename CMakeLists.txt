@@ -82,6 +82,7 @@ install(FILES
 install(DIRECTORY config description launch udev DESTINATION share/${PROJECT_NAME})
 
 install(PROGRAMS
+  scripts/safety.py
   scripts/planner_controller.py
   scripts/wp_follower.py
   DESTINATION lib/${PROJECT_NAME}
