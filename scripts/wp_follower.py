@@ -34,7 +34,8 @@ from PyQt5.QtWidgets import (
 
 import rclpy
 from rclpy.node import Node
-from rcl_interfaces.msg import SetParametersResult
+from rcl_interfaces.msg import (
+    SetParametersResult, ParameterDescriptor, FloatingPointRange, IntegerRange)
 from geometry_msgs.msg import Point, Twist, PoseStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64
@@ -48,6 +49,19 @@ import tf_transformations
 
 def _wrap_angle(a: float) -> float:
     return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _frange(lo: float, hi: float) -> ParameterDescriptor:
+    """Float param with a bounded slider for rqt_reconfigure. step=0 keeps it
+    continuous, so any value in [lo, hi] is still accepted (incl. from the CLI);
+    a non-zero step would reject off-grid values."""
+    return ParameterDescriptor(floating_point_range=[
+        FloatingPointRange(from_value=float(lo), to_value=float(hi), step=0.0)])
+
+
+def _irange(lo: int, hi: int) -> ParameterDescriptor:
+    return ParameterDescriptor(integer_range=[
+        IntegerRange(from_value=int(lo), to_value=int(hi), step=1)])
 
 
 class VelocitySmoother:
@@ -96,24 +110,24 @@ class WaypointFollowerNode(Node):
         self._on_done_cb = on_done_cb
 
         # ── Parameters ──────────────────────────────────────────────────
-        self.declare_parameter('control_rate',          50.0)
-        self.declare_parameter('lookahead_dist',         0.4)  # virtual-target lead
-        self.declare_parameter('kp_pos',                 3.5)  # position-feedback gain
-        self.declare_parameter('kd_pos',                 1.0)  # velocity-error damping
-        self.declare_parameter('kp_heading',             2.0)
-        self.declare_parameter('kd_heading',             0.0)  # yaw-rate damping
-        self.declare_parameter('max_linear_vel',         9.0)
-        self.declare_parameter('max_angular_vel',        4.5)
-        self.declare_parameter('max_lat_acc',            3.0)  # cornering -> curve speed
-        self.declare_parameter('max_linear_acc',         5.0)  # longitudinal speed ramp
-        self.declare_parameter('max_accel',              9.0)  # traction envelope (smoother)
-        self.declare_parameter('max_angular_acc',        3.0)
-        self.declare_parameter('max_linear_jerk',       25.0)
-        self.declare_parameter('max_angular_jerk',      15.0)
-        self.declare_parameter('goal_tolerance_pos',    0.05)
-        self.declare_parameter('goal_tolerance_heading', 0.1)
-        self.declare_parameter('spline_tension',         0.4)
-        self.declare_parameter('pts_per_segment',        100)
+        self.declare_parameter('control_rate',     50.0, _frange(10.0, 200.0))
+        self.declare_parameter('lookahead_dist',    0.4, _frange(0.1, 3.0))   # virtual-target lead
+        self.declare_parameter('kp_pos',            3.5, _frange(0.0, 10.0))  # position-feedback gain
+        self.declare_parameter('kd_pos',            1.0, _frange(0.0, 5.0))   # velocity-error damping
+        self.declare_parameter('kp_heading',        2.0, _frange(0.0, 10.0))
+        self.declare_parameter('kd_heading',        0.0, _frange(0.0, 5.0))   # yaw-rate damping
+        self.declare_parameter('max_linear_vel',    9.0, _frange(0.0, 12.0))
+        self.declare_parameter('max_angular_vel',   4.5, _frange(0.0, 10.0))
+        self.declare_parameter('max_lat_acc',       3.0, _frange(0.5, 15.0))  # cornering -> curve speed
+        self.declare_parameter('max_linear_acc',    5.0, _frange(0.5, 15.0))  # longitudinal speed ramp
+        self.declare_parameter('max_accel',         9.0, _frange(0.5, 20.0))  # traction envelope (smoother)
+        self.declare_parameter('max_angular_acc',   3.0, _frange(0.5, 20.0))
+        self.declare_parameter('max_linear_jerk',  25.0, _frange(1.0, 50.0))
+        self.declare_parameter('max_angular_jerk', 15.0, _frange(1.0, 50.0))
+        self.declare_parameter('goal_tolerance_pos',     0.05, _frange(0.01, 1.0))
+        self.declare_parameter('goal_tolerance_heading', 0.10, _frange(0.01, 1.0))
+        self.declare_parameter('spline_tension',    0.4, _frange(0.1, 1.0))
+        self.declare_parameter('pts_per_segment',   100, _irange(20, 500))
         self.declare_parameter('use_vicon',            False)
         self.declare_parameter('odom_topic',          '/odom')
         self.declare_parameter('vicon_topic',    '/odom_vicon')
