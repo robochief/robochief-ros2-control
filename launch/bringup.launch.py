@@ -133,20 +133,24 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_planner),
         parameters=[arena_yaml, {
-            'control_rate': 50.0,
-            'lookahead_dist': 0.5,
-            'kp_pos': 1.5,
-            'kp_heading': 2.0,
-            'max_linear_vel': 9.0,
-            'max_angular_vel': 4.5,
-            'max_linear_acc': 5.0,
-            'max_angular_acc': 3.0,
-            'max_linear_jerk': 5.0,
-            'max_angular_jerk': 15.0,
-            'goal_tolerance_pos': 0.03,
-            'goal_tolerance_heading': 0.05,
-            'spline_tension': 0.5,
-            'num_path_points': 300,
+            'control_rate':            50.0,
+            # --- High-speed tuning (target: 10 m/s) ---
+            # Effective speed ≈ kp_pos × lookahead_dist.
+            # 2.0 m lookahead × kp_pos 5.0 = 10 m/s command at the carrot.
+            'lookahead_dist':           2.0,
+            'kp_pos':                   5.0,
+            'kp_heading':               4.0,   # tighter heading at speed
+            'max_linear_vel':          10.0,
+            'max_angular_vel':          6.0,
+            'max_linear_acc':          10.0,   # reach top speed in ~1 s
+            'max_angular_acc':          8.0,
+            'max_linear_jerk':         20.0,
+            'max_angular_jerk':        30.0,
+            # --- Path & tolerance ---
+            'goal_tolerance_pos':       0.1,   # looser at high speed
+            'goal_tolerance_heading':   0.1,
+            'spline_tension':           0.6,   # smoother curves at speed
+            'num_path_points':          500,   # finer path resolution
             'use_vicon': False,
             'odom_topic': odom_topic,
             'vicon_topic': vicon_topic,
@@ -163,20 +167,21 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_wp_follower),
         parameters=[arena_yaml, {
-            'control_rate':           50.0,
-            'lookahead_dist':          0.5,
-            'kp_pos':                  1.5,
-            'kp_heading':              2.0,
-            'max_linear_vel':          9.0,
-            'max_angular_vel':         4.5,
-            'max_linear_acc':          5.0,
-            'max_angular_acc':         3.0,
-            'max_linear_jerk':         5.0,
-            'max_angular_jerk':       15.0,
-            'goal_tolerance_pos':     0.05,
-            'goal_tolerance_heading':  0.1,
-            'spline_tension':          0.4,
-            'pts_per_segment':         100,
+            'control_rate':            50.0,
+            # --- High-speed tuning (target: 10 m/s) ---
+            'lookahead_dist':           2.0,
+            'kp_pos':                   5.0,
+            'kp_heading':               4.0,
+            'max_linear_vel':          10.0,
+            'max_angular_vel':          6.0,
+            'max_linear_acc':          10.0,
+            'max_angular_acc':          8.0,
+            'max_linear_jerk':         20.0,
+            'max_angular_jerk':        30.0,
+            'goal_tolerance_pos':       0.1,
+            'goal_tolerance_heading':   0.1,
+            'spline_tension':           0.6,
+            'pts_per_segment':          150,   # finer segments at speed
             'use_vicon':             False,
             'odom_topic':           odom_topic,
             'vicon_topic':          vicon_topic,
