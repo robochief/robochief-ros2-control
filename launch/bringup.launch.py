@@ -1,0 +1,197 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler
+from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
+from launch.substitutions import Command, LaunchConfiguration, PythonExpression
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _ns_topic(robot_name: str, use_namespace_cfg, topic: str):
+    """Return a substitution: '/<robot_name><topic>' if use_namespace==true, else '<topic>'."""
+    return PythonExpression([
+        f'"/{robot_name}{topic}" if "', use_namespace_cfg, f'" == "true" else "{topic}"',
+    ])
+
+
+def generate_launch_description():
+    pkg = get_package_share_directory('robochief_ros2_control')
+
+    robot_name = os.environ.get('ROBOCHIEF_NAME', 'robochief')
+
+    use_mock_hardware = LaunchConfiguration('use_mock_hardware')
+    use_rviz          = LaunchConfiguration('use_rviz')
+    use_planner       = LaunchConfiguration('use_planner')
+    use_wp_follower   = LaunchConfiguration('use_wp_follower')
+    use_namespace     = LaunchConfiguration('use_namespace')
+
+    declare_mock = DeclareLaunchArgument(
+        'use_mock_hardware',
+        default_value='false',
+        description='Use mock hardware instead of real VESCs',
+    )
+    declare_rviz = DeclareLaunchArgument(
+        'use_rviz',
+        default_value='true',
+        description='Launch RViz2',
+    )
+    declare_planner = DeclareLaunchArgument(
+        'use_planner',
+        default_value='false',
+        description='Launch spline path planner + controller node',
+    )
+    declare_wp_follower = DeclareLaunchArgument(
+        'use_wp_follower',
+        default_value='false',
+        description='Launch multi-waypoint follower with Qt panel',
+    )
+    declare_namespace = DeclareLaunchArgument(
+        'use_namespace',
+        default_value='false',
+        description=f'Prefix all robot topics with /{robot_name}/ (set ROBOCHIEF_NAME env var to change)',
+    )
+
+    # Topic strings — absolute when use_namespace=false, namespaced when true.
+    odom_topic      = _ns_topic(robot_name, use_namespace, '/odom')
+    cmd_vel_topic   = _ns_topic(robot_name, use_namespace, '/cmd_vel')
+    goal_pose_topic = _ns_topic(robot_name, use_namespace, '/goal_pose')
+    vicon_topic     = f'/{robot_name}/odom_vicon'   # always namespaced
+
+    # Node namespace for planner/wp_follower only — empty when use_namespace=false.
+    node_namespace = PythonExpression(['"', robot_name, '" if "', use_namespace, '" == "true" else ""'])
+
+    robot_description_content = ParameterValue(Command([
+        'xacro ',
+        os.path.join(pkg, 'description', 'robochief.urdf.xacro'),
+        ' use_mock_hardware:=', use_mock_hardware,
+    ]), value_type=str)
+    robot_description = {'robot_description': robot_description_content}
+
+    controllers_yaml = os.path.join(pkg, 'config', 'controllers.yaml')
+    rviz_config = os.path.join(pkg, 'config', 'planner.rviz')
+
+    robot_state_publisher_node = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        parameters=[robot_description],
+        output='screen',
+    )
+
+    # Hardware stack stays at root level so controllers.yaml key matching works.
+    # When use_namespace=true, remap the controller's /odom and /cmd_vel outputs
+    # to the namespaced topics so they connect to the namespaced planner/wp_follower.
+    control_node = Node(
+        package='controller_manager',
+        executable='ros2_control_node',
+        parameters=[robot_description, controllers_yaml],
+        output='screen',
+        remappings=[
+            ('/odom',    odom_topic),
+            ('/cmd_vel', cmd_vel_topic),
+        ],
+    )
+
+    joint_state_broadcaster_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
+    omni_drive_controller_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['omni_drive_controller', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
+    rviz_node = Node(
+        package='rviz2',
+        executable='rviz2',
+        arguments=['-d', rviz_config],
+        output='screen',
+        condition=IfCondition(use_rviz),
+    )
+
+    planner_node = Node(
+        package='robochief_ros2_control',
+        executable='planner_controller.py',
+        name='planner_controller',
+        namespace=node_namespace,
+        output='screen',
+        condition=IfCondition(use_planner),
+        parameters=[{
+            'control_rate': 50.0,
+            'lookahead_dist': 0.5,
+            'kp_pos': 1.5,
+            'kp_heading': 2.0,
+            'max_linear_vel': 9.0,
+            'max_angular_vel': 4.5,
+            'max_linear_acc': 5.0,
+            'max_angular_acc': 3.0,
+            'max_linear_jerk': 5.0,
+            'max_angular_jerk': 15.0,
+            'goal_tolerance_pos': 0.03,
+            'goal_tolerance_heading': 0.05,
+            'spline_tension': 0.5,
+            'num_path_points': 300,
+            'use_vicon': False,
+            'odom_topic': odom_topic,
+            'vicon_topic': vicon_topic,
+            'cmd_vel_topic': cmd_vel_topic,
+            'goal_pose_topic': goal_pose_topic,
+        }],
+    )
+
+    wp_follower_node = Node(
+        package='robochief_ros2_control',
+        executable='wp_follower.py',
+        name='wp_follower',
+        namespace=node_namespace,
+        output='screen',
+        condition=IfCondition(use_wp_follower),
+        parameters=[{
+            'control_rate':           50.0,
+            'lookahead_dist':          0.5,
+            'kp_pos':                  1.5,
+            'kp_heading':              2.0,
+            'max_linear_vel':          9.0,
+            'max_angular_vel':         4.5,
+            'max_linear_acc':          5.0,
+            'max_angular_acc':         3.0,
+            'max_linear_jerk':         5.0,
+            'max_angular_jerk':       15.0,
+            'goal_tolerance_pos':     0.05,
+            'goal_tolerance_heading':  0.1,
+            'spline_tension':          0.4,
+            'pts_per_segment':         100,
+            'use_vicon':             False,
+            'odom_topic':           odom_topic,
+            'vicon_topic':          vicon_topic,
+            'cmd_vel_topic':        cmd_vel_topic,
+            'goal_pose_topic':      goal_pose_topic,
+        }],
+    )
+
+    return LaunchDescription([
+        declare_mock,
+        declare_rviz,
+        declare_planner,
+        declare_wp_follower,
+        declare_namespace,
+        robot_state_publisher_node,
+        control_node,
+        joint_state_broadcaster_spawner,
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=joint_state_broadcaster_spawner,
+                on_exit=[omni_drive_controller_spawner],
+            )
+        ),
+        rviz_node,
+        planner_node,
+        wp_follower_node,
+    ])
