@@ -26,11 +26,17 @@ class ArenaBoundary(Node):
         self.declare_parameter('frame_id', 'odom')
 
         # TRANSIENT_LOCAL: any RViz instance that subscribes — even after this
-        # node started — immediately receives the last published message.
+        # node started — immediately receives the cached message, so a fast
+        # repeating timer is not needed and would cause bouncing if a stale
+        # node instance is still running alongside a fresh one.
         self._pub = self.create_publisher(MarkerArray, '/arena_boundary', _QOS_TRANSIENT)
-        # 0.1 s delay so the executor is running before the first publish,
-        # then republish every 5 s in case RViz restarts.
-        self.create_timer(0.1, self._publish)
+        # Fire once after the executor starts, then a slow 30 s keepalive.
+        self._startup_timer = self.create_timer(0.1, self._first_publish)
+
+    def _first_publish(self) -> None:
+        self._startup_timer.cancel()
+        self._publish()
+        self.create_timer(30.0, self._publish)
 
     def _publish(self) -> None:
         p = self.get_parameter
