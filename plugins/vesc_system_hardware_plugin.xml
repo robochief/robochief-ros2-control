@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<library path="robochief_ros2_control">
+  <class name="robochief_ros2_control/VescSystemHardware"
+         type="robochief_ros2_control::VescSystemHardware"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>VESC-based 3-wheel omni hardware interface</description>
+  </class>
+</library>

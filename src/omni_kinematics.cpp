@@ -1,0 +1,102 @@
+#include "robochief_ros2_control/omni_kinematics.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace robochief_ros2_control {
+
+// 3x3 matrix stored row-major
+using Mat3 = std::array<double, 9>;
+
+static Mat3 mat_mul(const Mat3& A, const Mat3& B) {
+  Mat3 C{};
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      C[i * 3 + j] = 0;
+      for (int k = 0; k < 3; ++k) {
+        C[i * 3 + j] += A[i * 3 + k] * B[k * 3 + j];
+      }
+    }
+  }
+  return C;
+}
+
+static Mat3 mat_transpose(const Mat3& A) {
+  return {A[0], A[3], A[6], A[1], A[4], A[7], A[2], A[5], A[8]};
+}
+
+static double mat_det(const Mat3& A) {
+  return A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) +
+         A[2] * (A[3] * A[7] - A[4] * A[6]);
+}
+
+static Mat3 mat_inv(const Mat3& A) {
+  double det = mat_det(A);
+  // If det is near zero the geometry is degenerate - return zeros
+  if (std::abs(det) < 1e-12) return {};
+
+  double inv_det = 1.0 / det;
+  Mat3 inv{};
+  inv[0] = (A[4] * A[8] - A[5] * A[7]) * inv_det;
+  inv[1] = (A[2] * A[7] - A[1] * A[8]) * inv_det;
+  inv[2] = (A[1] * A[5] - A[2] * A[4]) * inv_det;
+  inv[3] = (A[5] * A[6] - A[3] * A[8]) * inv_det;
+  inv[4] = (A[0] * A[8] - A[2] * A[6]) * inv_det;
+  inv[5] = (A[2] * A[3] - A[0] * A[5]) * inv_det;
+  inv[6] = (A[3] * A[7] - A[4] * A[6]) * inv_det;
+  inv[7] = (A[1] * A[6] - A[0] * A[7]) * inv_det;
+  inv[8] = (A[0] * A[4] - A[1] * A[3]) * inv_det;
+  return inv;
+}
+
+// Build the kinematic matrix J (3x3):
+// theta_i is the radial (axle) angle; rolling direction is tangential = theta_i + 90 deg.
+// Row i: [-sin(theta_i), cos(theta_i), L]
+// so that r * w_i = J_row_i . [vx, vy, wz]
+static Mat3 build_J(const OmniGeometry& g) {
+  Mat3 J{};
+  for (int i = 0; i < 3; ++i) {
+    J[i * 3 + 0] = -std::sin(g.wheel_angles_rad[i]);
+    J[i * 3 + 1] = std::cos(g.wheel_angles_rad[i]);
+    J[i * 3 + 2] = g.base_radius;
+  }
+  return J;
+}
+
+std::array<double, 3> inverse_kinematics(const OmniGeometry& g, const Twist2D& t) {
+  double inv_r = 1.0 / g.wheel_radius;
+  std::array<double, 3> w{};
+  for (int i = 0; i < 3; ++i) {
+    double theta = g.wheel_angles_rad[i];
+    double wi = inv_r * (-std::sin(theta) * t.vx + std::cos(theta) * t.vy + g.base_radius * t.wz);
+    w[i] = g.invert[i] ? -wi : wi;
+  }
+  return w;
+}
+
+Twist2D forward_kinematics(const OmniGeometry& g, const std::array<double, 3>& w) {
+  // Undo invert
+  std::array<double, 3> w_eff{};
+  for (int i = 0; i < 3; ++i) {
+    w_eff[i] = g.invert[i] ? -w[i] : w[i];
+  }
+
+  // Build J and compute pseudo-inverse: pinv(J) = (J^T J)^{-1} J^T
+  Mat3 J = build_J(g);
+  Mat3 Jt = mat_transpose(J);
+  Mat3 JtJ = mat_mul(Jt, J);
+  Mat3 JtJ_inv = mat_inv(JtJ);
+  Mat3 pinv = mat_mul(JtJ_inv, Jt);
+
+  // body_vel = pinv * (r * w_eff)
+  Twist2D t{};
+  for (int j = 0; j < 3; ++j) {
+    double rw = g.wheel_radius * w_eff[j];
+    t.vx += pinv[0 * 3 + j] * rw;
+    t.vy += pinv[1 * 3 + j] * rw;
+    t.wz += pinv[2 * 3 + j] * rw;
+  }
+  return t;
+}
+
+}  // namespace robochief_ros2_control

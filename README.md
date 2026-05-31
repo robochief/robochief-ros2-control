@@ -1,0 +1,194 @@
+# robochief_ros2_control
+
+## 1. Project Summary
+
+This package (`robochief_ros2_control`) implements a complete `ros2_control` hardware interface and controller for a holonomic 3-wheel omni-directional mobile robot. The robot uses three brushless hub motors with hall sensors, each driven by a VESC motor controller. One VESC connects to the host SBC via USB CDC; the other two are daisy-chained over CAN at 500 kbps. The package exposes `/cmd_vel` (`geometry_msgs/Twist`) and publishes `/odom` (`nav_msgs/Odometry`), and is designed to integrate cleanly with `robot_localization` for IMU fusion. It targets ROS 2 Humble on Ubuntu 22.04 and Jazzy on Ubuntu 24.04, building identically on x86_64 developer workstations and aarch64 NVIDIA Jetson Orin Nano.
+
+---
+
+## 2. Hardware Topology
+
+```
+[Jetson Orin Nano] ──USB CDC── [VESC #1, can_id=1] ──CAN @ 500 kbps── [VESC #2, can_id=2]
+                                                                     └─ [VESC #3, can_id=3]
+```
+
+Three omni wheels at 120° spacing:
+- Wheel 1 at **90°** (front)
+- Wheel 2 at **210°** (rear-left)
+- Wheel 3 at **330°** (rear-right)
+
+Angles measured counter-clockwise from the robot's +x axis (REP-103 convention). VESC #1 is the USB master; VESCs #2 and #3 are CAN slaves reached via `COMM_FORWARD_CAN`.
+
+---
+
+## 3. VESC Tool Prerequisites Checklist
+
+Before launching any ROS 2 nodes, ensure each VESC is configured in VESC Tool:
+
+- [ ] Run the **motor detection** wizard for each VESC individually
+- [ ] Run **hall sensor detection** for each VESC
+- [ ] Set CAN IDs: VESC #1 → `1`, VESC #2 → `2`, VESC #3 → `3`
+- [ ] Set CAN baud rate: **500 kbps** on all VESCs
+- [ ] Set **App to Use**: PPM and UART (or None + UART) — the ROS driver communicates over UART/USB
+- [ ] Set **command timeout** in VESC Tool to **200 ms** (matches the software watchdog in this package)
+- [ ] From VESC #1, run a **CAN scan** and confirm VESCs #2 and #3 appear
+
+---
+
+## 4. Build Instructions
+
+These commands are **identical on x86_64 and aarch64**. No architecture-specific flags or steps are required.
+
+```bash
+# Install ROS 2 Humble dependencies
+sudo apt install \
+  ros-humble-ros2-control \
+  ros-humble-ros2-controllers \
+  ros-humble-realtime-tools \
+  ros-humble-tf2-ros \
+  ros-humble-xacro
+
+# Clone into your workspace
+mkdir -p ~/robot_ws/src && cd ~/robot_ws/src
+git clone https://github.com/your-org/robochief-ros2-control.git
+
+# Install rosdep dependencies
+cd ~/robot_ws
+rosdep install --from-paths src --ignore-src -r -y
+
+# Build (same on x86_64 and aarch64)
+colcon build --packages-select robochief_ros2_control --symlink-install
+
+# Source the workspace
+source install/setup.bash
+
+# Run tests
+colcon test --packages-select robochief_ros2_control
+colcon test-result --all
+```
+
+> **Note**: The `colcon build` and `colcon test` commands above work identically on x86_64 Ubuntu workstations and aarch64 Jetson Orin Nano running JetPack 6.x. No `#ifdef`, `-march=native`, or cross-compilation flags are used anywhere in the source tree.
+
+---
+
+## 5. udev Rule Installation
+
+The VESC appears as `/dev/ttyACM0`. The udev rule creates a stable symlink `/dev/vesc0` bound to the VESC's USB serial number.
+
+```bash
+# Find the VESC serial number
+udevadm info -a -n /dev/ttyACM0 | grep serial
+
+# Edit the rule file and replace <FILL_IN> with your serial number
+nano src/robochief-ros2-control/udev/99-vesc.rules
+
+# Install the rule
+sudo cp src/robochief-ros2-control/udev/99-vesc.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Replug the USB cable and verify
+ls -la /dev/vesc0
+```
+
+Add your user to the `dialout` group if needed:
+```bash
+sudo usermod -aG dialout $USER
+# Log out and back in for the group change to take effect
+```
+
+---
+
+## 6. PREEMPT_RT Installation
+
+PREEMPT_RT is recommended for best real-time performance but is not required. The package runs on a stock kernel with slightly higher control loop jitter.
+
+### On NVIDIA Jetson Orin Nano (aarch64, JetPack 6.x)
+
+NVIDIA provides a real-time kernel for JetPack 6.x through the Jetson Linux BSP. Follow the official NVIDIA documentation for your specific JetPack version. The RT kernel can be installed via NVIDIA SDK Manager or manually from the Jetson Linux BSP package. After installation:
+
+```bash
+uname -v | grep PREEMPT_RT
+```
+
+Refer to the NVIDIA Jetson Linux Developer Guide for the exact procedure for your JetPack release.
+
+### On Stock Ubuntu x86_64 (Developer Workstation)
+
+```bash
+sudo apt install linux-image-rt-generic linux-headers-rt-generic
+sudo reboot
+
+# After reboot, verify:
+uname -v | grep PREEMPT_RT
+```
+
+With PREEMPT_RT, set the `thread_priority: 50` in `controllers.yaml` and grant `SCHED_FIFO` permissions:
+```bash
+sudo setcap cap_sys_nice+ep $(which ros2_control_node)
+# or configure /etc/security/limits.conf for your user
+```
+
+---
+
+## 7. Bring-up Checklist
+
+1. Confirm all three VESCs respond to VESC Tool individually before going to ROS.
+2. Set CAN IDs 1/2/3 and CAN baud 500 kbps in VESC Tool. Confirm CAN scan from VESC #1 sees the others.
+3. Install udev rule, replug USB, confirm `/dev/vesc0` appears.
+4. `colcon build && colcon test` — all tests pass.
+5. Launch bringup, then `ros2 control list_hardware_interfaces` — three velocity command interfaces + six state interfaces.
+6. `ros2 topic pub /cmd_vel geometry_msgs/Twist '{linear: {x: 0.1}}'` — robot moves forward; verify `/odom` updates accordingly.
+7. Drive a 1 m square open-loop on the floor; record odom drift. If yaw drift is large, recheck wheel angle convention.
+
+Launch command:
+```bash
+ros2 launch robochief_ros2_control bringup.launch.py
+```
+
+---
+
+## 8. Parameter Calibration
+
+| Parameter | Default | How to calibrate |
+|---|---|---|
+| `pole_pairs` | `7` | Count pole pairs on your motor. Spin the motor one revolution by hand and count eRPM pulses via VESC Tool → `7` is typical for hub motors. |
+| `wheel_radius` | `0.0485` m | Measure the omni wheel contact-patch radius with calipers. |
+| `base_radius` | `0.165` m | Measure the distance from robot center to each wheel contact patch. |
+| `wheel_angles_deg` | `[90, 210, 330]` | Verify by commanding `vx=0.1, vy=0, wz=0`: wheel 1 (front, 90°) should not rotate; wheels 2 and 3 should rotate with equal speed and opposite sign. |
+| `gear_ratio` | `1.0` | Set to motor:wheel reduction ratio if using a gearbox. |
+
+Velocity verification:
+```bash
+# Command pure forward motion
+ros2 topic pub --once /cmd_vel geometry_msgs/Twist '{linear: {x: 0.1}}'
+
+# Watch joint states — wheel_1 velocity should be ~0
+ros2 topic echo /joint_states
+```
+
+---
+
+## 9. robot_localization Integration Note
+
+When adding an EKF node from `robot_localization`, disable the controller's TF broadcast so the EKF owns the `odom → base_link` transform:
+
+```yaml
+# config/controllers.yaml
+omni_drive_controller:
+  ros__parameters:
+    publish_tf: false   # EKF publishes odom -> base_link
+    publish_odom: true  # Keep publishing /odom for EKF to consume
+```
+
+The EKF node should subscribe to `/odom` as one of its inputs and fuse it with IMU data to produce the final odometry estimate and TF.
+
+---
+
+## 10. Known Limitations
+
+- **Hall sensor quantization**: At low wheel speeds (< ~0.5 rad/s), hall sensor step quantization causes noisy velocity readings. Consider a low-pass filter on the state if needed for your application.
+- **CAN-forward latency**: Commands to VESCs #2 and #3 have ~1–2 ms additional latency compared to the USB-connected VESC #1. This is negligible at 100 Hz control rate but worth noting for tight timing analysis.
+- **No per-wheel current limiting**: Current limits must be configured in VESC Tool firmware settings. This package does not implement software current limiting.
+- **Odometry drift**: Open-loop odometry drifts on slippery surfaces. Use `robot_localization` EKF fusion with an IMU (see §9) to mitigate yaw and position drift.
+- **No simulation support**: Gazebo plugins are out of scope. Use the mock hardware interface from `ros2_control` for development without hardware.

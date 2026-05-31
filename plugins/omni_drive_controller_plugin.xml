@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<library path="omni_drive_controller">
+  <class name="robochief_ros2_control/OmniDriveController"
+         type="robochief_ros2_control::OmniDriveController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>3-wheel omni drive controller with odometry</description>
+  </class>
+</library>

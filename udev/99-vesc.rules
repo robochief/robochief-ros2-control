@@ -1,0 +1,9 @@
+# VESC USB CDC device - creates stable symlink /dev/vesc0
+# Find your VESC serial number:
+#   udevadm info -a -n /dev/ttyACM0 | grep serial
+# Then replace <FILL_IN> below with that serial number.
+# Install:
+#   sudo cp 99-vesc.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", \
+  ATTRS{serial}=="<FILL_IN>", SYMLINK+="vesc0", MODE="0660", GROUP="dialout"
