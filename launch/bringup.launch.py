@@ -134,18 +134,22 @@ def generate_launch_description():
         condition=IfCondition(use_planner),
         parameters=[arena_yaml, {
             'control_rate':            50.0,
-            # --- Moderate high-speed tuning (target: 6 m/s) ---
-            # kp_pos × lookahead_dist ≈ effective speed at carrot.
-            # 4.0 × 1.5 m = 6 m/s, clipped by max_linear_vel.
-            'lookahead_dist':           1.5,
-            'kp_pos':                   4.0,
+            # --- Feedforward trajectory tracking (virtual-target follower) ---
+            # Speed is feedforward from the traction-aware profile (max_lat_acc /
+            # path curvature), NOT kp × position error, so there is no standing
+            # lag. Peak is max_linear_vel, auto-ramping down on tight curves.
+            'lookahead_dist':           0.4,   # virtual-target lead
+            'kp_pos':                   3.5,   # position-feedback gain
+            'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
-            'max_linear_vel':           6.0,
+            'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
+            'max_linear_vel':          10.0,   # peak speed cap
             'max_angular_vel':          4.0,
-            # Slow acceleration to limit wheel slip on omni rollers.
-            'max_linear_acc':           3.0,   # ~2 s to top speed
+            'max_lat_acc':              3.0,   # cornering -> curve slow-down
+            'max_linear_acc':           5.0,   # longitudinal speed ramp
+            'max_accel':                9.0,   # traction envelope (vel smoother)
             'max_angular_acc':          4.0,
-            'max_linear_jerk':          6.0,   # gentle torque onset
+            'max_linear_jerk':         25.0,
             'max_angular_jerk':        15.0,
             # --- Path & tolerance ---
             'goal_tolerance_pos':       0.08,
@@ -169,15 +173,23 @@ def generate_launch_description():
         condition=IfCondition(use_wp_follower),
         parameters=[arena_yaml, {
             'control_rate':            50.0,
-            # --- Moderate high-speed tuning (target: 6 m/s) ---
-            'lookahead_dist':           1.5,
-            'kp_pos':                   4.0,
+            # --- Feedforward trajectory tracking (virtual-target follower) ---
+            # A reference point runs along the C2 path at the traction-aware
+            # speed profile; speed is feedforward (NOT kp × position error), so
+            # there is no standing lag. Peak speed is max_linear_vel on the
+            # straights and auto-ramps down on tight curves (max_lat_acc / R).
+            'lookahead_dist':           0.4,   # virtual-target lead
+            'kp_pos':                   3.5,   # position-feedback gain
+            'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
-            'max_linear_vel':           6.0,
+            'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
+            'max_linear_vel':          10.0,   # peak speed cap
             'max_angular_vel':          4.0,
-            'max_linear_acc':           3.0,
+            'max_lat_acc':              3.0,   # cornering -> curve slow-down
+            'max_linear_acc':           5.0,   # longitudinal speed ramp
+            'max_accel':                9.0,   # traction envelope (vel smoother)
             'max_angular_acc':          4.0,
-            'max_linear_jerk':          6.0,
+            'max_linear_jerk':         25.0,
             'max_angular_jerk':        15.0,
             'goal_tolerance_pos':       0.08,
             'goal_tolerance_heading':   0.1,

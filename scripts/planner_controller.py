@@ -88,12 +88,16 @@ class PlannerController(Node):
 
         # --- Parameters ---
         self.declare_parameter('control_rate', 50.0)
-        self.declare_parameter('lookahead_dist', 0.15)
-        self.declare_parameter('kp_pos', 1.5)
+        self.declare_parameter('lookahead_dist', 0.4)   # virtual-target lead
+        self.declare_parameter('kp_pos', 3.5)           # position-feedback gain
+        self.declare_parameter('kd_pos', 1.0)           # velocity-error damping
         self.declare_parameter('kp_heading', 2.0)
+        self.declare_parameter('kd_heading', 0.0)       # yaw-rate damping
         self.declare_parameter('max_linear_vel', 0.4)
         self.declare_parameter('max_angular_vel', 1.5)
-        self.declare_parameter('max_linear_acc', 1.0)
+        self.declare_parameter('max_lat_acc', 3.0)      # cornering -> curve speed
+        self.declare_parameter('max_linear_acc', 1.0)   # longitudinal speed ramp
+        self.declare_parameter('max_accel', 3.0)        # traction envelope (smoother)
         self.declare_parameter('max_angular_acc', 3.0)
         self.declare_parameter('max_linear_jerk', 3.0)
         self.declare_parameter('max_angular_jerk', 5.0)
@@ -115,9 +119,14 @@ class PlannerController(Node):
         self._rate = p('control_rate').value
         self._lookahead = p('lookahead_dist').value
         self._kp_pos = p('kp_pos').value
+        self._kd_pos = p('kd_pos').value
         self._kp_heading = p('kp_heading').value
+        self._kd_heading = p('kd_heading').value
         self._max_lin_vel = p('max_linear_vel').value
         self._max_ang_vel = p('max_angular_vel').value
+        self._a_lat = p('max_lat_acc').value
+        self._a_lon = p('max_linear_acc').value
+        self._a_env = p('max_accel').value
         self._tol_pos = p('goal_tolerance_pos').value
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
@@ -133,6 +142,7 @@ class PlannerController(Node):
         self._yaw = 0.0
         self._odom_vx = 0.0
         self._odom_vy = 0.0
+        self._odom_wz = 0.0
         self._odom_ready = False
 
         # --- Path state ---
@@ -140,22 +150,28 @@ class PlannerController(Node):
         self._path_y: np.ndarray | None = None
         self._path_yaw: np.ndarray | None = None
         self._arc: np.ndarray | None = None   # cumulative arc-length at each sample
+        self._vprof: np.ndarray | None = None  # traction-aware speed profile
         self._arc_total = 0.0
-        self._arc_idx = 0                      # monotone progress index
+        self._arc_idx = 0                      # robot projection (monotone)
+        self._s_ref = 0.0                      # virtual-target arc position (monotone)
         self._goal_x = 0.0
         self._goal_y = 0.0
         self._goal_yaw = 0.0
         self._goal_active = False
 
-        # --- Velocity smoothers (one per body-frame channel) ---
+        # --- Velocity smoothers ---
+        # The linear smoothers shape the WORLD-frame velocity vector; their
+        # accel cap is the traction envelope (max_accel), NOT the longitudinal
+        # ramp, so the vector is free to rotate at v²/R around curves (which the
+        # speed profile already keeps within budget).
         self._smoother_vx = VelocitySmoother(
             p('max_linear_vel').value,
-            p('max_linear_acc').value,
+            p('max_accel').value,
             p('max_linear_jerk').value,
         )
         self._smoother_vy = VelocitySmoother(
             p('max_linear_vel').value,
-            p('max_linear_acc').value,
+            p('max_accel').value,
             p('max_linear_jerk').value,
         )
         self._smoother_wz = VelocitySmoother(
@@ -189,8 +205,7 @@ class PlannerController(Node):
             'heading_error',    # yaw error (rad)
             'cross_track_error',# lateral deviation from path (m)
             'along_track_error',# longitudinal deviation from path (m)
-            'raw_vx',           # P-controller output before smoother
-            'raw_vy',
+            'v_target',         # feedforward target speed from the profile
             'cmd_vx',           # smoother output (sent to /cmd_vel)
             'cmd_vy',
             'cmd_wz',
@@ -214,7 +229,10 @@ class PlannerController(Node):
             n, v = p.name, p.value
             if   n == 'lookahead_dist':        self._lookahead   = v
             elif n == 'kp_pos':                self._kp_pos      = v
+            elif n == 'kd_pos':                self._kd_pos      = v
             elif n == 'kp_heading':            self._kp_heading  = v
+            elif n == 'kd_heading':            self._kd_heading  = v
+            elif n == 'max_lat_acc':           self._a_lat       = v
             elif n == 'goal_tolerance_pos':    self._tol_pos     = v
             elif n == 'goal_tolerance_heading':self._tol_hdg     = v
             elif n == 'spline_tension':        self._tension     = v
@@ -226,7 +244,9 @@ class PlannerController(Node):
             elif n == 'max_angular_vel':
                 self._max_ang_vel = v
                 self._smoother_wz.update_limits(v_max=v)
-            elif n == 'max_linear_acc':
+            elif n == 'max_linear_acc':        self._a_lon = v
+            elif n == 'max_accel':
+                self._a_env = v
                 self._smoother_vx.update_limits(a_max=v)
                 self._smoother_vy.update_limits(a_max=v)
             elif n == 'max_angular_acc':
@@ -251,6 +271,7 @@ class PlannerController(Node):
         self._yaw = yaw
         self._odom_vx = msg.twist.twist.linear.x
         self._odom_vy = msg.twist.twist.linear.y
+        self._odom_wz = msg.twist.twist.angular.z
         self._odom_ready = True
 
     def _goal_cb(self, msg: PoseStamped) -> None:
@@ -337,6 +358,8 @@ class PlannerController(Node):
         self._path_y = py
         self._path_yaw = path_yaw
         self._arc = arc
+        self._vprof = self._speed_profile(path_yaw, arc, v_start=self._speed())
+        self._s_ref = 0.0
 
         self.get_logger().info(
             f'Path planned: length={self._arc_total:.2f} m, '
@@ -344,43 +367,74 @@ class PlannerController(Node):
 
         self._publish_path_marker()
 
+    def _speed(self) -> float:
+        """Current body-frame speed magnitude from odometry."""
+        return math.hypot(self._odom_vx, self._odom_vy)
+
+    def _speed_profile(
+        self, path_yaw: np.ndarray, arc: np.ndarray, v_start: float = 0.0,
+    ) -> np.ndarray:
+        """Traction-aware speed profile along the path.
+
+        1. Curvature limit:  v <= sqrt(max_lat_acc / |kappa|)  (centripetal cap)
+        2. Forward pass:     longitudinal accel from the current speed.
+        3. Backward pass:    longitudinal decel, ending at v=0 at the goal.
+
+        Curvature is the turning rate dψ/ds (smooth for a single cubic),
+        lightly smoothed to reject numerical noise.
+        """
+        n = len(arc)
+        kappa = np.gradient(np.unwrap(path_yaw), arc)
+        ds_med = max(float(np.median(np.diff(arc))), 1e-6)
+        win = max(3, int(round(0.20 / ds_med)) | 1)
+        kappa = np.convolve(kappa, np.ones(win) / win, mode='same')
+
+        v = np.minimum(self._max_lin_vel,
+                       np.sqrt(self._a_lat / np.maximum(np.abs(kappa), 1e-4)))
+        v[0] = min(v[0], v_start) if v_start > 1e-3 else v[0]
+        for i in range(1, n):
+            v[i] = min(v[i], math.sqrt(v[i - 1] ** 2
+                                       + 2.0 * self._a_lon * (arc[i] - arc[i - 1])))
+        v[-1] = 0.0
+        for i in range(n - 2, -1, -1):
+            v[i] = min(v[i], math.sqrt(v[i + 1] ** 2
+                                       + 2.0 * self._a_lon * (arc[i + 1] - arc[i])))
+        return v
+
+    @staticmethod
+    def _interp(s: float, arc: np.ndarray, values: np.ndarray) -> float:
+        """Linear-interpolate `values` at arc-length `s`."""
+        i = int(np.searchsorted(arc, s))
+        i = min(max(i, 1), len(arc) - 1)
+        ds = arc[i] - arc[i - 1]
+        f = 0.0 if ds < 1e-9 else (s - arc[i - 1]) / ds
+        return float(values[i - 1] + f * (values[i] - values[i - 1]))
+
     # ------------------------------------------------------------------
     # Carrot / lookahead
     # ------------------------------------------------------------------
 
-    def _find_carrot(self) -> tuple[float, float, float, bool]:
-        dists = np.hypot(self._path_x - self._x, self._path_y - self._y)
-        nearest = int(np.argmin(dists))
-        nearest = max(nearest, self._arc_idx)
+    def _project(self) -> int:
+        """Robot projection onto the path — monotone, windowed ahead so it
+        cannot jump to a later part of an S-shaped path."""
+        ai = self._arc_idx
+        limit = self._arc[ai] + self._lookahead * 3.0 + 1.0
+        end = int(np.searchsorted(self._arc, limit))
+        end = min(max(end, ai + 10), len(self._path_x))
+        dists = np.hypot(self._path_x[ai:end] - self._x,
+                         self._path_y[ai:end] - self._y)
+        nearest = ai + int(np.argmin(dists))
         self._arc_idx = nearest
-
-        target_arc = self._arc[nearest] + self._lookahead
-        if target_arc >= self._arc_total:
-            return (float(self._path_x[-1]),
-                    float(self._path_y[-1]),
-                    float(self._path_yaw[-1]),
-                    True)
-
-        for i in range(nearest, len(self._arc)):
-            if self._arc[i] >= target_arc:
-                return (float(self._path_x[i]),
-                        float(self._path_y[i]),
-                        float(self._path_yaw[i]),
-                        False)
-
-        return (float(self._path_x[-1]),
-                float(self._path_y[-1]),
-                float(self._path_yaw[-1]),
-                True)
+        return nearest
 
     # ------------------------------------------------------------------
-    # Control loop (50 Hz)
+    # Control loop
     # ------------------------------------------------------------------
 
     def _control_loop(self) -> None:
         self._log_tick += 1
 
-        if not self._goal_active or not self._odom_ready:
+        if not self._goal_active or not self._odom_ready or self._vprof is None:
             return
 
         dist_to_goal = math.hypot(self._goal_x - self._x,
@@ -396,33 +450,53 @@ class PlannerController(Node):
             self._clear_path_marker()
             return
 
-        cx, cy, cyaw, at_end = self._find_carrot()
+        nearest = self._project()
+        s_proj = float(self._arc[nearest])
 
-        # World-frame error → body frame
-        ex = cx - self._x
-        ey = cy - self._y
-        cos_t = math.cos(self._yaw)
-        sin_t = math.sin(self._yaw)
-        bx = cos_t * ex + sin_t * ey
-        by = -sin_t * ex + cos_t * ey
+        # Advance the virtual target at the profile speed, governed so it never
+        # runs more than `lookahead_dist` ahead of the robot's own projection —
+        # that bound keeps the position error (and command) bounded.
+        v_at_ref = self._interp(self._s_ref, self._arc, self._vprof)
+        s_ref = min(self._s_ref + v_at_ref * self._dt, s_proj + self._lookahead)
+        self._s_ref = min(max(s_ref, s_proj), self._arc_total)
 
-        raw_vx = self._kp_pos * bx
-        raw_vy = self._kp_pos * by
+        rx = self._interp(self._s_ref, self._arc, self._path_x)
+        ry = self._interp(self._s_ref, self._arc, self._path_y)
+        ref_tan = math.atan2(
+            self._interp(self._s_ref, self._arc, np.sin(self._path_yaw)),
+            self._interp(self._s_ref, self._arc, np.cos(self._path_yaw)))
+        v_ref = self._interp(self._s_ref, self._arc, self._vprof)
+        at_end = (self._arc_total - s_proj) < self._lookahead
 
-        # Clamp linear magnitude before the smoother
-        lin_mag = math.hypot(raw_vx, raw_vy)
-        if lin_mag > self._max_lin_vel:
-            scale = self._max_lin_vel / lin_mag
-            raw_vx *= scale
-            raw_vy *= scale
+        # Feedforward + position feedback (+ velocity damping), world frame.
+        # The D term damps velocity ERROR: ~0 while cruising (so peak speed is
+        # untouched), pure braking at the goal where the feedforward decays to
+        # zero — which removes end-of-path overshoot/ringing. Odom twist is
+        # body-frame, so rotate the measured velocity into the world frame.
+        cos_t, sin_t = math.cos(self._yaw), math.sin(self._yaw)
+        vmx = cos_t * self._odom_vx - sin_t * self._odom_vy
+        vmy = sin_t * self._odom_vx + cos_t * self._odom_vy
+        ffx = v_ref * math.cos(ref_tan)
+        ffy = v_ref * math.sin(ref_tan)
+        ex, ey = rx - self._x, ry - self._y
+        vwx = ffx + self._kp_pos * ex + self._kd_pos * (ffx - vmx)
+        vwy = ffy + self._kp_pos * ey + self._kd_pos * (ffy - vmy)
+        mag = math.hypot(vwx, vwy)
+        if mag > self._max_lin_vel:
+            vwx *= self._max_lin_vel / mag
+            vwy *= self._max_lin_vel / mag
 
-        target_yaw = self._goal_yaw if at_end else cyaw
-        raw_wz = self._kp_heading * _wrap_angle(target_yaw - self._yaw)
+        # Jerk-limit the world vector (free to rotate around curves up to the
+        # traction envelope), then rotate into the body frame for cmd_vel.
+        vwx = self._smoother_vx.step(vwx, self._dt)
+        vwy = self._smoother_vy.step(vwy, self._dt)
+        cmd_vx =  cos_t * vwx + sin_t * vwy
+        cmd_vy = -sin_t * vwx + cos_t * vwy
+
+        target_yaw = self._goal_yaw if at_end else ref_tan
+        raw_wz = self._kp_heading * _wrap_angle(target_yaw - self._yaw) \
+            - self._kd_heading * self._odom_wz
         raw_wz = max(-self._max_ang_vel, min(self._max_ang_vel, raw_wz))
-
-        saved_raw_vx, saved_raw_vy = raw_vx, raw_vy
-        cmd_vx = self._smoother_vx.step(raw_vx, self._dt)
-        cmd_vy = self._smoother_vy.step(raw_vy, self._dt)
         cmd_wz = self._smoother_wz.step(raw_wz, self._dt)
 
         twist = Twist()
@@ -430,12 +504,12 @@ class PlannerController(Node):
         twist.linear.y = cmd_vy
         twist.angular.z = cmd_wz
         self._pub_cmd.publish(twist)
-        self._publish_diagnostics(cx, cy, cyaw, saved_raw_vx, saved_raw_vy,
+        self._publish_diagnostics(rx, ry, ref_tan, nearest, v_ref,
                                   cmd_vx, cmd_vy, cmd_wz)
 
         if self._log_tick % int(self._rate) == 0:
             self.get_logger().info(
-                f'dist={dist_to_goal:.2f} m  '
+                f'dist={dist_to_goal:.2f} m  v_ref={v_ref:.2f}  '
                 f'vx={cmd_vx:.2f}  vy={cmd_vy:.2f}  wz={cmd_wz:.2f}')
 
     # ------------------------------------------------------------------
@@ -444,8 +518,8 @@ class PlannerController(Node):
 
     def _publish_diagnostics(
         self,
-        cx: float, cy: float, cyaw: float,
-        raw_vx: float, raw_vy: float,
+        cx: float, cy: float, cyaw: float, nearest: int,
+        v_target: float,
         cmd_vx: float, cmd_vy: float, cmd_wz: float,
     ) -> None:
         def _pub(name: str, val: float) -> None:
@@ -457,10 +531,10 @@ class PlannerController(Node):
         _pub('heading_error', _wrap_angle(cyaw - self._yaw))
 
         # Cross-track and along-track errors at nearest path point.
-        if self._path_x is not None and self._arc_idx < len(self._path_x):
-            nx = float(self._path_x[self._arc_idx])
-            ny = float(self._path_y[self._arc_idx])
-            ph = float(self._path_yaw[self._arc_idx])
+        if self._path_x is not None and nearest < len(self._path_x):
+            nx = float(self._path_x[nearest])
+            ny = float(self._path_y[nearest])
+            ph = float(self._path_yaw[nearest])
             ex = self._x - nx
             ey = self._y - ny
             _pub('cross_track_error', -math.sin(ph) * ex + math.cos(ph) * ey)
@@ -469,8 +543,7 @@ class PlannerController(Node):
             _pub('cross_track_error', 0.0)
             _pub('along_track_error', 0.0)
 
-        _pub('raw_vx',  raw_vx)
-        _pub('raw_vy',  raw_vy)
+        _pub('v_target', v_target)
         _pub('cmd_vx',  cmd_vx)
         _pub('cmd_vy',  cmd_vy)
         _pub('cmd_wz',  cmd_wz)

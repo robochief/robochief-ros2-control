@@ -97,14 +97,18 @@ class WaypointFollowerNode(Node):
 
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
-        self.declare_parameter('lookahead_dist',         0.5)
-        self.declare_parameter('kp_pos',                 1.5)
+        self.declare_parameter('lookahead_dist',         0.4)  # virtual-target lead
+        self.declare_parameter('kp_pos',                 3.5)  # position-feedback gain
+        self.declare_parameter('kd_pos',                 1.0)  # velocity-error damping
         self.declare_parameter('kp_heading',             2.0)
+        self.declare_parameter('kd_heading',             0.0)  # yaw-rate damping
         self.declare_parameter('max_linear_vel',         9.0)
         self.declare_parameter('max_angular_vel',        4.5)
-        self.declare_parameter('max_linear_acc',         5.0)
+        self.declare_parameter('max_lat_acc',            3.0)  # cornering -> curve speed
+        self.declare_parameter('max_linear_acc',         5.0)  # longitudinal speed ramp
+        self.declare_parameter('max_accel',              9.0)  # traction envelope (smoother)
         self.declare_parameter('max_angular_acc',        3.0)
-        self.declare_parameter('max_linear_jerk',        5.0)
+        self.declare_parameter('max_linear_jerk',       25.0)
         self.declare_parameter('max_angular_jerk',      15.0)
         self.declare_parameter('goal_tolerance_pos',    0.05)
         self.declare_parameter('goal_tolerance_heading', 0.1)
@@ -124,9 +128,14 @@ class WaypointFollowerNode(Node):
         self._dt      = 1.0 / p('control_rate').value
         self._lhd     = p('lookahead_dist').value
         self._kp_pos  = p('kp_pos').value
+        self._kd_pos  = p('kd_pos').value
         self._kp_hdg  = p('kp_heading').value
+        self._kd_hdg  = p('kd_heading').value
         self._v_max   = p('max_linear_vel').value
         self._w_max   = p('max_angular_vel').value
+        self._a_lat   = p('max_lat_acc').value
+        self._a_lon   = p('max_linear_acc').value
+        self._a_env   = p('max_accel').value
         self._tol_pos = p('goal_tolerance_pos').value
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
@@ -139,7 +148,7 @@ class WaypointFollowerNode(Node):
         # ── Shared pose state (written by ROS thread) ────────────────────
         self._pose_lock = threading.Lock()
         self._x = self._y = self._yaw = 0.0
-        self._odom_vx = self._odom_vy = 0.0
+        self._odom_vx = self._odom_vy = self._odom_wz = 0.0
         self._pose_ready = False
 
         # ── Path state (written by Qt thread via plan()) ─────────────────
@@ -148,14 +157,21 @@ class WaypointFollowerNode(Node):
         self._path_y:   np.ndarray | None = None
         self._path_yaw: np.ndarray | None = None
         self._arc:      np.ndarray | None = None
+        self._vprof:    np.ndarray | None = None   # curvature-limited speed profile
         self._arc_total   = 0.0
-        self._arc_idx     = 0
+        self._arc_idx     = 0          # robot projection (monotone)
+        self._s_ref       = 0.0        # virtual-target arc position (monotone)
         self._final_yaw   = 0.0
+        self._closed      = False                  # path forms a closed loop
 
         self._running = False  # GIL-safe bool flag
 
         # ── Velocity smoothers ───────────────────────────────────────────
-        la = p('max_linear_acc').value
+        # The linear smoothers limit the WORLD-frame velocity vector. Their
+        # accel cap is the traction envelope (max_accel), NOT the longitudinal
+        # ramp — the vector must be free to rotate at v²/R around curves, which
+        # the speed profile already keeps within budget.
+        la = p('max_accel').value
         lj = p('max_linear_jerk').value
         aa = p('max_angular_acc').value
         aj = p('max_angular_jerk').value
@@ -178,7 +194,7 @@ class WaypointFollowerNode(Node):
         _diag_signals = [
             'pos_error', 'heading_error',
             'cross_track_error', 'along_track_error',
-            'raw_vx', 'raw_vy',
+            'v_target',
             'cmd_vx', 'cmd_vy', 'cmd_wz',
             'odom_vx', 'odom_vy',
         ]
@@ -197,7 +213,10 @@ class WaypointFollowerNode(Node):
             n, v = p.name, p.value
             if   n == 'lookahead_dist':        self._lhd     = v
             elif n == 'kp_pos':                self._kp_pos  = v
+            elif n == 'kd_pos':                self._kd_pos  = v
             elif n == 'kp_heading':            self._kp_hdg  = v
+            elif n == 'kd_heading':            self._kd_hdg  = v
+            elif n == 'max_lat_acc':           self._a_lat   = v
             elif n == 'goal_tolerance_pos':    self._tol_pos = v
             elif n == 'goal_tolerance_heading':self._tol_hdg = v
             elif n == 'spline_tension':        self._tension = v
@@ -209,7 +228,9 @@ class WaypointFollowerNode(Node):
             elif n == 'max_angular_vel':
                 self._w_max = v
                 self._sr.update_limits(v_max=v)
-            elif n == 'max_linear_acc':
+            elif n == 'max_linear_acc':        self._a_lon = v
+            elif n == 'max_accel':
+                self._a_env = v
                 self._sx.update_limits(a_max=v)
                 self._sy.update_limits(a_max=v)
             elif n == 'max_angular_acc':
@@ -245,6 +266,7 @@ class WaypointFollowerNode(Node):
                 [q.x, q.y, q.z, q.w])
             self._odom_vx = msg.twist.twist.linear.x
             self._odom_vy = msg.twist.twist.linear.y
+            self._odom_wz = msg.twist.twist.angular.z
             self._pose_ready = True
 
     def in_bounds(self, x: float, y: float) -> bool:
@@ -270,93 +292,138 @@ class WaypointFollowerNode(Node):
 
     # ── Path planning ────────────────────────────────────────────────────
 
+    # Two waypoints whose ends are closer than this are treated as a closed
+    # loop, so the path is built with a curvature-continuous periodic spline.
+    _CLOSED_TOL = 0.30
+
     def plan(self, waypoints: list[tuple[float, float, float]]) -> bool:
-        """Build multi-segment cubic Hermite spline.  Thread-safe write."""
+        """Build a C2 (curvature-continuous) spline path and its traction-aware
+        speed profile.  Thread-safe write.
+
+        The previous per-segment cubic-Hermite build was only C1 at the
+        waypoints; its curvature jumped at every join and the path turned far
+        sharper than the underlying curve, which forced large slow-downs at
+        high speed.  A single C2 spline removes those artefacts.
+        """
         if len(waypoints) < 2:
             return False
-        pts = self._resolve_headings(list(waypoints))
-        result = self._build_segments(pts)
+        result = self._build_path([(x, y) for x, y, _ in waypoints])
         if result is None:
             return False
-        px, py, pyaw, arc = result
+        px, py, pyaw, arc, closed = result
+        vprof = self._speed_profile(px, py, pyaw, arc, v_start=self._speed())
+        # Final heading: requested yaw of the last waypoint if given, else the
+        # path tangent there.
+        final_yaw = waypoints[-1][2]
+        if final_yaw is None or math.isnan(final_yaw):
+            final_yaw = float(pyaw[-1])
         with self._path_lock:
             self._path_x   = px
             self._path_y   = py
             self._path_yaw = pyaw
             self._arc      = arc
+            self._vprof    = vprof
             self._arc_total  = float(arc[-1])
             self._arc_idx    = 0
-            self._final_yaw  = pts[-1][2]
+            self._s_ref      = 0.0
+            self._final_yaw  = final_yaw
+            self._closed     = closed
         return True
 
-    @staticmethod
-    def _resolve_headings(
-        pts: list[tuple[float, float, float]],
-    ) -> list[tuple[float, float, float]]:
-        for i, (x, y, yaw) in enumerate(pts):
-            if math.isnan(yaw):
-                if i == 0:
-                    dx = pts[1][0] - x
-                    dy = pts[1][1] - y
-                elif i == len(pts) - 1:
-                    dx = x - pts[i - 1][0]
-                    dy = y - pts[i - 1][1]
-                else:
-                    dx = pts[i + 1][0] - pts[i - 1][0]
-                    dy = pts[i + 1][1] - pts[i - 1][1]
-                pts[i] = (x, y, math.atan2(dy, dx))
-        return pts
+    def _speed(self) -> float:
+        """Current body-frame speed magnitude from odometry."""
+        with self._pose_lock:
+            return math.hypot(self._odom_vx, self._odom_vy)
 
-    def _build_segments(
-        self,
-        pts: list[tuple[float, float, float]],
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
-        all_x: list[float] = []
-        all_y: list[float] = []
-        all_yaw: list[float] = []
-        all_arc: list[float] = []
-        arc_off = 0.0
+    def _build_path(
+        self, xy: list[tuple[float, float]],
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool] | None:
+        """Fit a single C2 cubic spline through the waypoints.
 
-        for i in range(len(pts) - 1):
-            x0, y0, t0 = pts[i]
-            x1, y1, t1 = pts[i + 1]
-            dist = math.hypot(x1 - x0, y1 - y0)
-            if dist < 1e-6:
-                continue
-            s = self._tension * dist
-            t_fine = np.linspace(0.0, 1.0, self._n_seg)
-            cs_x = CubicSpline([0, 1], [x0, x1],
-                               bc_type=((1, s * math.cos(t0)),
-                                        (1, s * math.cos(t1))))
-            cs_y = CubicSpline([0, 1], [y0, y1],
-                               bc_type=((1, s * math.sin(t0)),
-                                        (1, s * math.sin(t1))))
-            px   = cs_x(t_fine)
-            py   = cs_y(t_fine)
-            pyaw = np.arctan2(cs_y(t_fine, 1), cs_x(t_fine, 1))
-            pyaw[0]  = t0
-            pyaw[-1] = t1
-
-            seg_arc = np.zeros(self._n_seg)
-            seg_arc[1:] = np.cumsum(np.hypot(np.diff(px), np.diff(py)))
-
-            skip = 0 if i == 0 else 1
-            all_x.extend(px[skip:])
-            all_y.extend(py[skip:])
-            all_yaw.extend(pyaw[skip:])
-            all_arc.extend((seg_arc[skip:] + arc_off).tolist())
-            arc_off = all_arc[-1]
-
-        if not all_x:
+        Uses a periodic spline when the first and last points coincide (a
+        closed loop, e.g. a figure-8), otherwise a natural spline.  Returns
+        densely-sampled (x, y, yaw, arc-length) plus a closed-loop flag.
+        """
+        # Drop consecutive near-duplicate points (e.g. the robot pose prepended
+        # on top of a coincident first waypoint) — the parameterisation needs
+        # strictly increasing chord length.
+        pts: list[tuple[float, float]] = []
+        for x, y in xy:
+            if not pts or math.hypot(x - pts[-1][0], y - pts[-1][1]) > 1e-3:
+                pts.append((x, y))
+        if len(pts) < 2:
             return None
-        return (np.array(all_x), np.array(all_y),
-                np.array(all_yaw), np.array(all_arc))
+
+        P = np.array(pts, dtype=float)
+        closed = (len(P) >= 4 and
+                  math.hypot(P[0, 0] - P[-1, 0], P[0, 1] - P[-1, 1])
+                  < self._CLOSED_TOL)
+        if closed:
+            P[-1] = P[0]            # snap exactly closed for the periodic BC
+            bc = 'periodic'
+        else:
+            bc = 'natural'
+
+        u = np.zeros(len(P))
+        u[1:] = np.cumsum(np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1])))
+        if u[-1] < 1e-6:
+            return None
+        cs_x = CubicSpline(u, P[:, 0], bc_type=bc)
+        cs_y = CubicSpline(u, P[:, 1], bc_type=bc)
+
+        n = max(self._n_seg * (len(P) - 1), 200)
+        uf = np.linspace(0.0, u[-1], n)
+        px, py = cs_x(uf), cs_y(uf)
+        pyaw = np.arctan2(cs_y(uf, 1), cs_x(uf, 1))
+        arc = np.zeros(n)
+        arc[1:] = np.cumsum(np.hypot(np.diff(px), np.diff(py)))
+        return px, py, pyaw, arc, closed
+
+    def _speed_profile(
+        self,
+        px: np.ndarray, py: np.ndarray, pyaw: np.ndarray, arc: np.ndarray,
+        v_start: float = 0.0,
+    ) -> np.ndarray:
+        """Traction-aware speed profile along the path.
+
+        1. Curvature limit:  v <= sqrt(a_lat / |kappa|)  — the centripetal cap.
+        2. Forward pass:     respect longitudinal accel from v_start.
+        3. Backward pass:    respect longitudinal decel, ending at v=0 so the
+           robot stops on the final waypoint.
+
+        Curvature is the turning rate dψ/ds (continuous across the spline),
+        lightly smoothed to reject numerical noise.
+        """
+        n = len(arc)
+        psi = np.unwrap(pyaw)
+        kappa = np.gradient(psi, arc)
+        ds_med = max(float(np.median(np.diff(arc))), 1e-6)
+        win = max(3, int(round(0.20 / ds_med)) | 1)      # ~0.2 m, odd length
+        kappa = np.convolve(kappa, np.ones(win) / win, mode='same')
+
+        v_curve = np.minimum(self._v_max,
+                             np.sqrt(self._a_lat / np.maximum(np.abs(kappa), 1e-4)))
+        v = v_curve.copy()
+
+        # Forward pass — accel limit from the current speed.
+        v[0] = min(v[0], v_start) if v_start > 1e-3 else v[0]
+        for i in range(1, n):
+            ds = arc[i] - arc[i - 1]
+            v[i] = min(v[i], math.sqrt(v[i - 1] ** 2 + 2.0 * self._a_lon * ds))
+
+        # Backward pass — decel limit, stop at the end.
+        v[-1] = 0.0
+        for i in range(n - 2, -1, -1):
+            ds = arc[i + 1] - arc[i]
+            v[i] = min(v[i], math.sqrt(v[i + 1] ** 2 + 2.0 * self._a_lon * ds))
+        return v
 
     # ── Execution control ────────────────────────────────────────────────
 
     def start(self) -> None:
         with self._path_lock:
             self._arc_idx = 0
+            self._s_ref   = 0.0
         self._sx.reset()
         self._sy.reset()
         self._sr.reset()
@@ -376,19 +443,36 @@ class WaypointFollowerNode(Node):
             return
 
         with self._path_lock:
-            if self._path_x is None:
+            if self._path_x is None or self._vprof is None:
                 return
             px, py, pyaw = self._path_x, self._path_y, self._path_yaw
             arc, arc_total = self._arc, self._arc_total
+            vprof = self._vprof
             arc_idx = self._arc_idx
+            s_ref = self._s_ref
             final_yaw = self._final_yaw
 
         with self._pose_lock:
             x, y, yaw = self._x, self._y, self._yaw
+            ovx, ovy, owz = self._odom_vx, self._odom_vy, self._odom_wz
 
-        # Goal check
+        # ── Robot projection onto the path (monotone, windowed) ───────────
+        # Search only a short window ahead so the projection can never jump to a
+        # later loop that revisits the same region (e.g. the origin of a fig-8).
+        search_arc_limit = arc[arc_idx] + self._lhd * 3.0 + 1.0
+        search_end = int(np.searchsorted(arc, search_arc_limit))
+        search_end = min(max(search_end, arc_idx + 10), len(px))
+        dists = np.hypot(px[arc_idx:search_end] - x,
+                         py[arc_idx:search_end] - y)
+        nearest = arc_idx + int(np.argmin(dists))
+        s_proj = float(arc[nearest])
+
+        # ── Goal check — only near the END of the path, so the mid-path ───
+        # origin crossing of a figure-8 does not end the run early.
         fx, fy = float(px[-1]), float(py[-1])
-        if (math.hypot(fx - x, fy - y) < self._tol_pos
+        near_end = (arc_total - s_proj) < max(self._lhd, self._tol_pos)
+        if (near_end
+                and math.hypot(fx - x, fy - y) < self._tol_pos
                 and abs(_wrap_angle(final_yaw - yaw)) < self._tol_hdg):
             self._running = False
             self._sx.reset(); self._sy.reset(); self._sr.reset()
@@ -397,47 +481,54 @@ class WaypointFollowerNode(Node):
             self._on_done_cb()
             return
 
-        # Nearest-point search — windowed to avoid skipping at path crossings.
-        # Only search within 3× lookahead distance ahead of current progress so
-        # the search can never reach a future loop that passes through the same
-        # geometric region (e.g. the origin in a figure-8).
-        search_arc_limit = arc[arc_idx] + self._lhd * 3.0
-        search_end = int(np.searchsorted(arc, search_arc_limit))
-        search_end = min(max(search_end, arc_idx + 10), len(px))
-        dists = np.hypot(px[arc_idx:search_end] - x,
-                         py[arc_idx:search_end] - y)
-        nearest = arc_idx + int(np.argmin(dists))
+        # ── Advance the virtual target along the path at the profile speed ─
+        # The target carries the reference pose + feedforward velocity. It is
+        # governed so it can never run more than `lookahead_dist` ahead of the
+        # robot's own projection — that bound keeps the position error (and so
+        # the feedback command) bounded even if the robot briefly falls behind.
+        v_at_ref = self._interp(s_ref, arc, vprof)
+        s_ref = min(s_ref + v_at_ref * self._dt, s_proj + self._lhd)
+        s_ref = min(max(s_ref, s_proj), arc_total)
         with self._path_lock:
             self._arc_idx = nearest
+            self._s_ref   = s_ref
 
-        target_s = arc[nearest] + self._lhd
-        cx, cy, cyaw = fx, fy, final_yaw
-        at_end = True
-        if target_s < arc_total:
-            for i in range(nearest, len(arc)):
-                if arc[i] >= target_s:
-                    cx, cy, cyaw = float(px[i]), float(py[i]), float(pyaw[i])
-                    at_end = False
-                    break
+        rx = self._interp(s_ref, arc, px)
+        ry = self._interp(s_ref, arc, py)
+        ref_tan = math.atan2(self._interp(s_ref, arc, np.sin(pyaw)),
+                             self._interp(s_ref, arc, np.cos(pyaw)))
+        v_ref = self._interp(s_ref, arc, vprof)
 
-        # Body-frame error → P control
-        ex, ey = cx - x, cy - y
+        # ── Feedforward + position feedback (+ velocity damping), world frame
+        # Speed comes from the profile feedforward (no standing lag); the P term
+        # corrects along- and cross-track error toward the moving target; the D
+        # term damps velocity ERROR. The damping is ~0 while cruising (measured
+        # ≈ feedforward, so peak speed is untouched) and becomes pure braking at
+        # the goal where the feedforward decays to zero — killing end-of-path
+        # overshoot/ringing. Odom twist is body-frame, so rotate it to world.
         ct, st = math.cos(yaw), math.sin(yaw)
-        bx =  ct * ex + st * ey
-        by = -st * ex + ct * ey
-        raw_vx = self._kp_pos * bx
-        raw_vy = self._kp_pos * by
-        mag = math.hypot(raw_vx, raw_vy)
+        vmx = ct * ovx - st * ovy
+        vmy = st * ovx + ct * ovy
+        ffx = v_ref * math.cos(ref_tan)
+        ffy = v_ref * math.sin(ref_tan)
+        ex, ey = rx - x, ry - y
+        vwx = ffx + self._kp_pos * ex + self._kd_pos * (ffx - vmx)
+        vwy = ffy + self._kp_pos * ey + self._kd_pos * (ffy - vmy)
+        mag = math.hypot(vwx, vwy)
         if mag > self._v_max:
-            raw_vx *= self._v_max / mag
-            raw_vy *= self._v_max / mag
+            vwx *= self._v_max / mag
+            vwy *= self._v_max / mag
 
-        ref_yaw = final_yaw if at_end else cyaw
-        raw_wz = max(-self._w_max, min(self._w_max,
-                     self._kp_hdg * _wrap_angle(ref_yaw - yaw)))
+        # Jerk-limit the world-frame vector (lets it rotate around curves up to
+        # the traction envelope), then rotate into the body frame for cmd_vel.
+        vwx = self._sx.step(vwx, self._dt)
+        vwy = self._sy.step(vwy, self._dt)
+        cmd_vx =  ct * vwx + st * vwy
+        cmd_vy = -st * vwx + ct * vwy
 
-        cmd_vx = self._sx.step(raw_vx, self._dt)
-        cmd_vy = self._sy.step(raw_vy, self._dt)
+        ref_yaw = final_yaw if near_end else ref_tan
+        raw_wz = self._kp_hdg * _wrap_angle(ref_yaw - yaw) - self._kd_hdg * owz
+        raw_wz = max(-self._w_max, min(self._w_max, raw_wz))
         cmd_wz = self._sr.step(raw_wz, self._dt)
 
         twist = Twist()
@@ -445,19 +536,33 @@ class WaypointFollowerNode(Node):
         twist.linear.y  = cmd_vy
         twist.angular.z = cmd_wz
         self._pub_cmd.publish(twist)
+
+        # Signed cross-track error at the foot point, for diagnostics.
+        ph = float(pyaw[nearest])
+        e_ct = (x - float(px[nearest])) * (-math.sin(ph)) \
+             + (y - float(py[nearest])) * math.cos(ph)
         self._publish_diagnostics(
-            px, py, pyaw, arc_idx,
-            cx, cy, cyaw, x, y, yaw,
-            raw_vx, raw_vy, cmd_vx, cmd_vy, cmd_wz)
+            px, py, pyaw, nearest,
+            rx, ry, ref_tan, x, y, yaw,
+            v_ref, e_ct, cmd_vx, cmd_vy, cmd_wz)
+
+    @staticmethod
+    def _interp(s: float, arc: np.ndarray, values: np.ndarray) -> float:
+        """Linear-interpolate `values` at arc-length `s`."""
+        i = int(np.searchsorted(arc, s))
+        i = min(max(i, 1), len(arc) - 1)
+        ds = arc[i] - arc[i - 1]
+        f = 0.0 if ds < 1e-9 else (s - arc[i - 1]) / ds
+        return float(values[i - 1] + f * (values[i] - values[i - 1]))
 
     # ── Diagnostics ──────────────────────────────────────────────────────
 
     def _publish_diagnostics(
         self,
-        px: np.ndarray, py: np.ndarray, pyaw: np.ndarray, arc_idx: int,
+        px: np.ndarray, py: np.ndarray, pyaw: np.ndarray, nearest: int,
         cx: float, cy: float, cyaw: float,
         x: float, y: float, yaw: float,
-        raw_vx: float, raw_vy: float,
+        v_target: float, e_ct: float,
         cmd_vx: float, cmd_vy: float, cmd_wz: float,
     ) -> None:
         def _pub(name: str, val: float) -> None:
@@ -467,22 +572,20 @@ class WaypointFollowerNode(Node):
 
         _pub('pos_error',    math.hypot(cx - x, cy - y))
         _pub('heading_error', _wrap_angle(cyaw - yaw))
+        _pub('cross_track_error', e_ct)
 
-        if arc_idx < len(px):
-            ph = float(pyaw[arc_idx])
-            ex = x - float(px[arc_idx])
-            ey = y - float(py[arc_idx])
-            _pub('cross_track_error', -math.sin(ph) * ex + math.cos(ph) * ey)
-            _pub('along_track_error',  math.cos(ph) * ex + math.sin(ph) * ey)
+        if nearest < len(px):
+            ph = float(pyaw[nearest])
+            ex = x - float(px[nearest])
+            ey = y - float(py[nearest])
+            _pub('along_track_error', math.cos(ph) * ex + math.sin(ph) * ey)
         else:
-            _pub('cross_track_error', 0.0)
             _pub('along_track_error', 0.0)
 
         with self._pose_lock:
             ovx, ovy = self._odom_vx, self._odom_vy
 
-        _pub('raw_vx',  raw_vx)
-        _pub('raw_vy',  raw_vy)
+        _pub('v_target', v_target)
         _pub('cmd_vx',  cmd_vx)
         _pub('cmd_vy',  cmd_vy)
         _pub('cmd_wz',  cmd_wz)
