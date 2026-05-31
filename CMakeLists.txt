@@ -81,6 +81,11 @@ install(FILES
 )
 install(DIRECTORY config description launch udev DESTINATION share/${PROJECT_NAME})
 
+install(PROGRAMS
+  scripts/planner_controller.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_export_include_directories(include)
 ament_export_libraries(robochief_ros2_control omni_drive_controller)
 ament_export_targets(export_robochief_ros2_control)
