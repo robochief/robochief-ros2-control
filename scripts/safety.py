@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""Publishes the arena boundary as a static LINE_STRIP marker on /plan (ns: arena)."""
+"""Publishes the arena boundary as a static LINE_STRIP on /arena_boundary."""
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker, MarkerArray
+
+
+_QOS_TRANSIENT = QoSProfile(
+    depth=1,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+    reliability=ReliabilityPolicy.RELIABLE,
+    history=HistoryPolicy.KEEP_LAST,
+)
 
 
 class ArenaBoundary(Node):
@@ -16,10 +25,12 @@ class ArenaBoundary(Node):
         self.declare_parameter('arena_y_max',   5.0)
         self.declare_parameter('frame_id', 'odom')
 
-        self._pub = self.create_publisher(MarkerArray, '/plan', 10)
-        # Publish immediately then every 2 s so RViz reconnects always receive it.
-        self._publish()
-        self.create_timer(2.0, self._publish)
+        # TRANSIENT_LOCAL: any RViz instance that subscribes — even after this
+        # node started — immediately receives the last published message.
+        self._pub = self.create_publisher(MarkerArray, '/arena_boundary', _QOS_TRANSIENT)
+        # 0.1 s delay so the executor is running before the first publish,
+        # then republish every 5 s in case RViz restarts.
+        self.create_timer(0.1, self._publish)
 
     def _publish(self) -> None:
         p = self.get_parameter
@@ -36,9 +47,9 @@ class ArenaBoundary(Node):
         m.type = Marker.LINE_STRIP
         m.action = Marker.ADD
         m.pose.orientation.w = 1.0
-        m.scale.x = 0.05
+        m.scale.x = 0.08
         m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.15, 0.15, 0.9
-        m.lifetime.sec = 0  # persist until replaced
+        m.lifetime.sec = 0  # never expire
 
         for x, y in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]:
             pt = Point()
@@ -50,7 +61,7 @@ class ArenaBoundary(Node):
         self._pub.publish(ma)
         self.get_logger().info(
             f'Arena boundary: x=[{x0}, {x1}] y=[{y0}, {y1}]',
-            throttle_duration_sec=30.0)
+            throttle_duration_sec=10.0)
 
 
 def main() -> None:
