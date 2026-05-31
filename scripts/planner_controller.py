@@ -8,6 +8,7 @@ from scipy.interpolate import CubicSpline
 
 import rclpy
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from geometry_msgs.msg import Point, Twist, PoseStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64
@@ -41,6 +42,12 @@ class VelocitySmoother:
     def reset(self, v: float = 0.0, a: float = 0.0) -> None:
         self._v = v
         self._a = a
+
+    def update_limits(self, v_max: float = None, a_max: float = None,
+                      j_max: float = None) -> None:
+        if v_max is not None: self._v_max = v_max
+        if a_max is not None: self._a_max = a_max
+        if j_max is not None: self._j_max = j_max
 
     def step(self, target_v: float, dt: float) -> float:
         target_v = max(-self._v_max, min(self._v_max, target_v))
@@ -88,8 +95,8 @@ class PlannerController(Node):
         self.declare_parameter('max_angular_vel', 1.5)
         self.declare_parameter('max_linear_acc', 1.0)
         self.declare_parameter('max_angular_acc', 3.0)
-        self.declare_parameter('max_linear_jerk', 5.0)
-        self.declare_parameter('max_angular_jerk', 15.0)
+        self.declare_parameter('max_linear_jerk', 3.0)
+        self.declare_parameter('max_angular_jerk', 5.0)
         self.declare_parameter('goal_tolerance_pos', 0.03)
         self.declare_parameter('goal_tolerance_heading', 0.05)
         self.declare_parameter('spline_tension', 0.5)
@@ -195,7 +202,41 @@ class PlannerController(Node):
             for s in _diag_signals
         }
 
+        self.add_on_set_parameters_callback(self._on_params_changed)
         self.get_logger().info('PlannerController started.')
+
+    # ------------------------------------------------------------------
+    # Parameter callback
+    # ------------------------------------------------------------------
+
+    def _on_params_changed(self, params) -> SetParametersResult:
+        for p in params:
+            n, v = p.name, p.value
+            if   n == 'lookahead_dist':        self._lookahead   = v
+            elif n == 'kp_pos':                self._kp_pos      = v
+            elif n == 'kp_heading':            self._kp_heading  = v
+            elif n == 'goal_tolerance_pos':    self._tol_pos     = v
+            elif n == 'goal_tolerance_heading':self._tol_hdg     = v
+            elif n == 'spline_tension':        self._tension     = v
+            elif n == 'num_path_points':       self._n_pts       = int(v)
+            elif n == 'max_linear_vel':
+                self._max_lin_vel = v
+                self._smoother_vx.update_limits(v_max=v)
+                self._smoother_vy.update_limits(v_max=v)
+            elif n == 'max_angular_vel':
+                self._max_ang_vel = v
+                self._smoother_wz.update_limits(v_max=v)
+            elif n == 'max_linear_acc':
+                self._smoother_vx.update_limits(a_max=v)
+                self._smoother_vy.update_limits(a_max=v)
+            elif n == 'max_angular_acc':
+                self._smoother_wz.update_limits(a_max=v)
+            elif n == 'max_linear_jerk':
+                self._smoother_vx.update_limits(j_max=v)
+                self._smoother_vy.update_limits(j_max=v)
+            elif n == 'max_angular_jerk':
+                self._smoother_wz.update_limits(j_max=v)
+        return SetParametersResult(successful=True)
 
     # ------------------------------------------------------------------
     # Callbacks

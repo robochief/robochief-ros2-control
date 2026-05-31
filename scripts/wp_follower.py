@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
 
 import rclpy
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from geometry_msgs.msg import Point, Twist, PoseStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64
@@ -64,6 +65,12 @@ class VelocitySmoother:
     def reset(self) -> None:
         self._v = 0.0
         self._a = 0.0
+
+    def update_limits(self, v_max: float = None, a_max: float = None,
+                      j_max: float = None) -> None:
+        if v_max is not None: self._v_max = v_max
+        if a_max is not None: self._a_max = a_max
+        if j_max is not None: self._j_max = j_max
 
     def step(self, target_v: float, dt: float) -> float:
         target_v = max(-self._v_max, min(self._v_max, target_v))
@@ -180,7 +187,39 @@ class WaypointFollowerNode(Node):
             for s in _diag_signals
         }
 
+        self.add_on_set_parameters_callback(self._on_params_changed)
         self.get_logger().info(f'wp_follower started. Pose source: {pose_topic}')
+
+    # ── Parameter callback ───────────────────────────────────────────────
+
+    def _on_params_changed(self, params) -> SetParametersResult:
+        for p in params:
+            n, v = p.name, p.value
+            if   n == 'lookahead_dist':        self._lhd     = v
+            elif n == 'kp_pos':                self._kp_pos  = v
+            elif n == 'kp_heading':            self._kp_hdg  = v
+            elif n == 'goal_tolerance_pos':    self._tol_pos = v
+            elif n == 'goal_tolerance_heading':self._tol_hdg = v
+            elif n == 'spline_tension':        self._tension = v
+            elif n == 'pts_per_segment':       self._n_seg   = int(v)
+            elif n == 'max_linear_vel':
+                self._v_max = v
+                self._sx.update_limits(v_max=v)
+                self._sy.update_limits(v_max=v)
+            elif n == 'max_angular_vel':
+                self._w_max = v
+                self._sr.update_limits(v_max=v)
+            elif n == 'max_linear_acc':
+                self._sx.update_limits(a_max=v)
+                self._sy.update_limits(a_max=v)
+            elif n == 'max_angular_acc':
+                self._sr.update_limits(a_max=v)
+            elif n == 'max_linear_jerk':
+                self._sx.update_limits(j_max=v)
+                self._sy.update_limits(j_max=v)
+            elif n == 'max_angular_jerk':
+                self._sr.update_limits(j_max=v)
+        return SetParametersResult(successful=True)
 
     # ── Properties ──────────────────────────────────────────────────────
 
