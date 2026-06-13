@@ -103,6 +103,7 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('spline_tension',         0.4)
         self.declare_parameter('pts_per_segment',        100)
         self.declare_parameter('use_vicon',            False)
+        self.declare_parameter('plan_frame',          'odom')
         self.declare_parameter('odom_topic',          '/odom')
         self.declare_parameter('vicon_topic',    '/odom_vicon')
         self.declare_parameter('cmd_vel_topic',    '/cmd_vel')
@@ -123,6 +124,7 @@ class WaypointFollowerNode(Node):
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
         self._n_seg   = int(p('pts_per_segment').value)
+        self._plan_frame = p('plan_frame').value
         self._arena = (
             p('arena_x_min').value, p('arena_x_max').value,
             p('arena_y_min').value, p('arena_y_max').value,
@@ -401,7 +403,7 @@ class WaypointFollowerNode(Node):
 
         if px is not None:
             m = Marker()
-            m.header.frame_id = 'odom'
+            m.header.frame_id = self._plan_frame
             m.header.stamp = now
             m.ns, m.id = 'wp_follower', 0
             m.type   = Marker.LINE_STRIP
@@ -417,7 +419,7 @@ class WaypointFollowerNode(Node):
 
         if user_waypoints:
             sm = Marker()
-            sm.header.frame_id = 'odom'
+            sm.header.frame_id = self._plan_frame
             sm.header.stamp = now
             sm.ns, sm.id = 'wp_follower', 1
             sm.type   = Marker.SPHERE_LIST
@@ -439,7 +441,7 @@ class WaypointFollowerNode(Node):
         ma = MarkerArray()
         for mid in (0, 1):
             m = Marker()
-            m.header.frame_id = 'odom'
+            m.header.frame_id = self._plan_frame
             m.header.stamp = now
             m.ns, m.id, m.action = 'wp_follower', mid, Marker.DELETE
             ma.markers.append(m)

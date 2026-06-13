@@ -94,6 +94,7 @@ class PlannerController(Node):
         self.declare_parameter('spline_tension', 0.5)
         self.declare_parameter('num_path_points', 300)
         self.declare_parameter('use_vicon', False)
+        self.declare_parameter('plan_frame', 'odom')
         self.declare_parameter('odom_topic', '/odom')
         self.declare_parameter('vicon_topic', '/odom_vicon')
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
@@ -114,6 +115,7 @@ class PlannerController(Node):
         self._tol_hdg = p('goal_tolerance_heading').value
         self._tension = p('spline_tension').value
         self._n_pts = p('num_path_points').value
+        self._plan_frame = p('plan_frame').value
         self._arena = (
             p('arena_x_min').value, p('arena_x_max').value,
             p('arena_y_min').value, p('arena_y_max').value,
@@ -388,7 +390,7 @@ class PlannerController(Node):
             return
 
         marker = Marker()
-        marker.header.frame_id = 'odom'
+        marker.header.frame_id = self._plan_frame
         marker.header.stamp = self.get_clock().now().to_msg()
         marker.ns = 'planner'
         marker.id = self._MARKER_PATH
@@ -414,7 +416,7 @@ class PlannerController(Node):
 
     def _clear_path_marker(self) -> None:
         marker = Marker()
-        marker.header.frame_id = 'odom'
+        marker.header.frame_id = self._plan_frame
         marker.header.stamp = self.get_clock().now().to_msg()
         marker.ns = 'planner'
         marker.id = self._MARKER_PATH
