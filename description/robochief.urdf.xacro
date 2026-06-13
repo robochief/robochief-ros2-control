@@ -26,7 +26,8 @@
   </link>
 
   <!-- Wheel frame: joint origin rpy="0 pi/2 theta" rotates local Z to point radially outward.
-       Cylinder visual needs no rpy — its Z axis IS the axle. Joint axis="0 0 1" = local Z = radial. -->
+       Cylinder visual needs no rpy — its Z axis IS the axle. Joint axis="0 0 -1" = inward radial,
+       which gives the sign convention consistent with the kiwi-drive kinematic matrix. -->
   <xacro:macro name="wheel_link" params="name">
     <link name="${name}">
       <visual>

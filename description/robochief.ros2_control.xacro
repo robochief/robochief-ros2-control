@@ -18,9 +18,9 @@
           <param name="pole_pairs">7</param>
           <param name="gear_ratio">1.0</param>
           <param name="use_tachometer_position">true</param>
-          <param name="invert_w1">false</param>
-          <param name="invert_w2">false</param>
-          <param name="invert_w3">false</param>
+          <param name="invert_w1">true</param>
+          <param name="invert_w2">true</param>
+          <param name="invert_w3">true</param>
           <param name="command_timeout_ms">200</param>
         </xacro:unless>
       </hardware>

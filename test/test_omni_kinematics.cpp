@@ -11,11 +11,11 @@ static OmniGeometry default_geometry() {
   OmniGeometry g;
   g.wheel_radius = 0.0485;
   g.base_radius = 0.165;
-  // 90, 210, 330 degrees in radians
+  // 0, 120, 240 degrees in radians
   g.wheel_angles_rad = {
-    M_PI / 2.0,
-    7.0 * M_PI / 6.0,
-    11.0 * M_PI / 6.0,
+    0.0,
+    2.0 * M_PI / 3.0,
+    4.0 * M_PI / 3.0,
   };
   g.invert = {false, false, false};
   return g;
@@ -43,19 +43,19 @@ TEST(OmniKinematics, ForwardInverseRoundTrip) {
 }
 
 TEST(OmniKinematics, PureForwardWheel1ZeroAndSymmetry) {
-  // Kinematic formula: w_i = (1/r)*[cos(theta_i)*vx + sin(theta_i)*vy + L*wz]
-  // theta_1 = 90 deg: cos(90)=0, so w_1 = 0 for (vx=1, vy=0, wz=0)
-  // theta_2 = 210 deg: cos(210)=-sqrt(3)/2 -> w_2 = -sqrt(3)/(2r)
-  // theta_3 = 330 deg: cos(330)=+sqrt(3)/2 -> w_3 = +sqrt(3)/(2r)
-  // w_2 and w_3 are opposite in sign
+  // Kinematic formula: w_i = (1/r)*[-sin(theta_i)*vx + cos(theta_i)*vy + L*wz]
+  // theta_0 = 0 deg: -sin(0)=0, so w_0 = 0 for (vx=1, vy=0, wz=0)
+  // theta_1 = 120 deg: -sin(120)=-sqrt(3)/2 -> w_1 = -sqrt(3)/(2r)
+  // theta_2 = 240 deg: -sin(240)=+sqrt(3)/2 -> w_2 = +sqrt(3)/(2r)
+  // w_1 and w_2 are opposite in sign
   auto g = default_geometry();
   Twist2D t{1.0, 0.0, 0.0};
   auto w = inverse_kinematics(g, t);
 
-  EXPECT_NEAR(w[0], 0.0, 1e-9) << "Wheel 1 at 90 deg should have omega=0 for pure vx";
+  EXPECT_NEAR(w[0], 0.0, 1e-9) << "Wheel 1 at 0 deg should have omega=0 for pure vx";
   EXPECT_NEAR(w[1], -w[2], 1e-9) << "Wheels 2 and 3 should be equal and opposite for pure vx";
-  EXPECT_LT(w[1], 0.0) << "Wheel 2 at 210 deg should be negative for pure vx=1";
-  EXPECT_GT(w[2], 0.0) << "Wheel 3 at 330 deg should be positive for pure vx=1";
+  EXPECT_LT(w[1], 0.0) << "Wheel 2 at 120 deg should be negative for pure vx=1";
+  EXPECT_GT(w[2], 0.0) << "Wheel 3 at 240 deg should be positive for pure vx=1";
 }
 
 TEST(OmniKinematics, PureRotationAllWheelsEqual) {
