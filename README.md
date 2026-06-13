@@ -2,7 +2,7 @@
 
 ## 1. Project Summary
 
-This package (`robochief_ros2_control`) implements a complete `ros2_control` hardware interface and controller for a holonomic 3-wheel omni-directional mobile robot. The robot uses three brushless hub motors with hall sensors, each driven by a VESC motor controller. One VESC connects to the host SBC via USB CDC; the other two are daisy-chained over CAN at 500 kbps. The package exposes `/cmd_vel` (`geometry_msgs/Twist`) and publishes `/odom` (`nav_msgs/Odometry`), and is designed to integrate cleanly with `robot_localization` for IMU fusion. It targets ROS 2 Humble on Ubuntu 22.04 and Jazzy on Ubuntu 24.04, building identically on x86_64 developer workstations and aarch64 NVIDIA Jetson Orin Nano.
+This package (`robochief_ros2_control`) implements a complete `ros2_control` hardware interface and controller for a holonomic 3-wheel omni-directional mobile robot. The robot uses three brushless hub motors with hall sensors, each driven by a VESC motor controller. One VESC connects to the host SBC via USB CDC; the other two are daisy-chained over CAN at 1 Mbps. The package exposes `/cmd_vel` (`geometry_msgs/Twist`) and publishes `/odom` (`nav_msgs/Odometry`), and is designed to integrate cleanly with `robot_localization` for IMU fusion. It targets ROS 2 Humble on Ubuntu 22.04 and Jazzy on Ubuntu 24.04, building identically on x86_64 developer workstations and aarch64 NVIDIA Jetson Orin Nano.
 
 ---
 
@@ -29,7 +29,7 @@ Before launching any ROS 2 nodes, ensure each VESC is configured in VESC Tool:
 - [ ] Run the **motor detection** wizard for each VESC individually
 - [ ] Run **hall sensor detection** for each VESC
 - [ ] Set CAN IDs: VESC #1 → `1`, VESC #2 → `2`, VESC #3 → `3`
-- [ ] Set CAN baud rate: **500 kbps** on all VESCs
+- [ ] Set CAN baud rate: **1 Mbps** on all VESCs
 - [ ] Set **App to Use**: PPM and UART (or None + UART) — the ROS driver communicates over UART/USB
 - [ ] Set **command timeout** in VESC Tool to **200 ms** (matches the software watchdog in this package)
 - [ ] From VESC #1, run a **CAN scan** and confirm VESCs #2 and #3 appear
@@ -134,7 +134,7 @@ sudo setcap cap_sys_nice+ep $(which ros2_control_node)
 ## 7. Bring-up Checklist
 
 1. Confirm all three VESCs respond to VESC Tool individually before going to ROS.
-2. Set CAN IDs 1/2/3 and CAN baud 500 kbps in VESC Tool. Confirm CAN scan from VESC #1 sees the others.
+2. Set CAN IDs 1/2/3 and CAN baud 1 Mbps in VESC Tool. Confirm CAN scan from VESC #1 sees the others.
 3. Install udev rule, replug USB, confirm `/dev/vesc0` appears.
 4. `colcon build && colcon test` — all tests pass.
 5. Launch bringup, then `ros2 control list_hardware_interfaces` — three velocity command interfaces + six state interfaces.
