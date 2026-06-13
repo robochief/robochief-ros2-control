@@ -205,13 +205,12 @@ The `robochief-vicon-subscriber-ros2` package bridges Vicon to ROS 2. Two launch
 
 ```
 map
-└── rc02/odom          ← identity (Vicon world = map frame)
+└── rc02/odom              ← identity (Vicon world = map frame)
     └── rc02/base_footprint
-odom                   ← wheel odometry
-    └── base_link
-        ├── wheel_1_link
-        ├── wheel_2_link
-        └── wheel_3_link
+        └── base_link      ← static identity bridge (vicon_base_link_bridge)
+            ├── wheel_1_link
+            ├── wheel_2_link
+            └── wheel_3_link
 ```
 
 ### Coordinate Frame Notes

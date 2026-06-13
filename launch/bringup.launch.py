@@ -125,6 +125,17 @@ def generate_launch_description():
         parameters=[arena_yaml],
     )
 
+    # Bridges rc02/base_footprint (Vicon) → base_link (URDF) so the TF tree
+    # is connected and RViz can display the robot model moving with Vicon.
+    vicon_tf_bridge_node = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='vicon_base_link_bridge',
+        arguments=['0', '0', '0', '0', '0', '0',
+                   f'{robot_name}/base_footprint', 'base_link'],
+        condition=IfCondition(use_vicon),
+    )
+
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
@@ -212,6 +223,7 @@ def generate_launch_description():
             )
         ),
         arena_boundary_node,
+        vicon_tf_bridge_node,
         rviz_node,
         planner_node,
         wp_follower_node,
