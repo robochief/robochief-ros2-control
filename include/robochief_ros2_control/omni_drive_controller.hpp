@@ -51,7 +51,7 @@ private:
   std::vector<std::string> wheel_joint_names_;
   double wheel_radius_{0.0485};
   double base_radius_{0.165};
-  std::array<double, 3> wheel_angles_deg_{90.0, 210.0, 330.0};
+  std::array<double, 3> wheel_angles_deg_{0.0, 120.0, 240.0};
   double cmd_vel_timeout_{0.5};
   bool use_stamped_vel_{false};
   bool publish_odom_{true};

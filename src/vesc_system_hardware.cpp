@@ -137,12 +137,9 @@ hardware_interface::return_type VescSystemHardware::read(
     hw_velocities_[i] = vel;
 
     if (use_tachometer_position_) {
-      // tachometer_abs counts in electrical cycles; convert to wheel radians
-      // 1 electrical revolution = pole_pairs mechanical steps
-      // position_rad = tachometer_abs * 2pi / (pole_pairs * 3) / gear_ratio
-      // Note: VESC tachometer counts 6 steps per eRev (hall sensor),
-      // so tachometer_abs / 6 = eRevolutions, then / pole_pairs = mech revs
-      hw_positions_[i] = static_cast<double>(v.tachometer_abs) * kTwoPi /
+      // tachometer is signed: counts 6 steps per eRev, increases/decreases with direction.
+      // tachometer_abs is unsigned magnitude — wrong for position tracking.
+      hw_positions_[i] = static_cast<double>(v.tachometer) * kTwoPi /
                          (6.0 * pole_pairs_ * gear_ratio_);
       if (invert_[i]) hw_positions_[i] = -hw_positions_[i];
     } else {

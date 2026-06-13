@@ -150,22 +150,19 @@ void VescTransport::rx_thread_fn() {
 
   uint8_t read_buf[256];
 
-  // Telemetry scheduling: round-robin per-VESC
-  std::array<int64_t, 3> next_telemetry_ns{};
-  int64_t period_ns = cfg_.telemetry_period.count() * 1000000LL;
-  int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
-  int64_t t0 = now_ns();
-  for (size_t i = 0; i < 3; ++i) {
-    next_telemetry_ns[i] = t0 + static_cast<int64_t>(i) * period_ns / 3;
-  }
+  int64_t timeout_ns  = cfg_.command_timeout.count() * 1000000LL;
+  // One GET_VALUES reply times out if not received within 5 ms.
+  constexpr int64_t kTelemTimeoutNs = 5000000LL;
+  // Minimum gap between completing one full round-robin cycle and starting next.
+  int64_t cycle_period_ns = cfg_.telemetry_period.count() * 1000000LL;
 
-  // Map from can_id to vesc_index
-  auto can_id_to_idx = [&](uint8_t can_id) -> int {
-    for (size_t i = 0; i < 3; ++i) {
-      if (cfg_.can_ids[i] == can_id) return static_cast<int>(i);
-    }
-    return -1;
-  };
+  // Sequential telemetry state: send one request, wait for reply, advance.
+  // VESC firmware strips FORWARD_CAN from replies so we cannot identify the
+  // sender from the payload — strict sequencing is the only safe attribution.
+  size_t  telem_idx     = 0;
+  bool    telem_waiting = false;
+  int64_t telem_sent_ns = 0;
+  int64_t next_cycle_ns = now_ns();
 
   while (running_.load()) {
     // Read available bytes
@@ -178,29 +175,16 @@ void VescTransport::rx_thread_fn() {
     auto payloads = vesc::defragment(rx_buf);
     for (auto& payload : payloads) {
       if (payload.empty()) continue;
-
-      int vesc_idx = 0;
-      std::vector<uint8_t>* parse_payload = &payload;
-      std::vector<uint8_t> stripped;
-
-      // Check if it's a CAN-forwarded reply
-      if (payload[0] == static_cast<uint8_t>(vesc::CommId::FORWARD_CAN) &&
-          payload.size() >= 2) {
-        uint8_t can_id = payload[1];
-        int idx = can_id_to_idx(can_id);
-        if (idx < 0) continue;
-        vesc_idx = idx;
-        stripped.assign(payload.begin() + 2, payload.end());
-        parse_payload = &stripped;
-      }
-
       vesc::Values vals;
-      if (vesc::parse_get_values(*parse_payload, vals)) {
+      if (vesc::parse_get_values(payload, vals) && telem_waiting) {
         {
           std::lock_guard<std::mutex> lock(values_mutex_);
-          cached_values_[vesc_idx] = vals;
+          cached_values_[telem_idx] = vals;
         }
-        rx_counts_[vesc_idx].fetch_add(1);
+        rx_counts_[telem_idx].fetch_add(1);
+        telem_waiting = false;
+        telem_idx = (telem_idx + 1) % 3;
+        if (telem_idx == 0) next_cycle_ns = now_ns() + cycle_period_ns;
       }
     }
 
@@ -214,12 +198,18 @@ void VescTransport::rx_thread_fn() {
       last_cmd_ns_.store(now);
     }
 
-    // Telemetry requests
-    for (size_t i = 0; i < 3; ++i) {
-      if (now >= next_telemetry_ns[i]) {
-        request_telemetry(i);
-        next_telemetry_ns[i] = now + period_ns;
-      }
+    // Telemetry: fire next request only when not waiting for a reply
+    if (!telem_waiting && now >= next_cycle_ns) {
+      request_telemetry(telem_idx);
+      telem_sent_ns = now;
+      telem_waiting = true;
+    }
+
+    // Advance on timeout so a dead VESC doesn't stall the other two
+    if (telem_waiting && (now - telem_sent_ns) > kTelemTimeoutNs) {
+      telem_waiting = false;
+      telem_idx = (telem_idx + 1) % 3;
+      if (telem_idx == 0) next_cycle_ns = now_ns() + cycle_period_ns;
     }
   }
 }

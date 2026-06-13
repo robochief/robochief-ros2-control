@@ -2,7 +2,7 @@
 # Loaded by planner_controller, wp_follower, and arena_boundary (safety.py).
 /**:
   ros__parameters:
-    arena_x_min: -2.5
-    arena_x_max:  2.5
-    arena_y_min:  -2.5
-    arena_y_max:   2.5
+    arena_x_min: -7.5
+    arena_x_max:  7.5
+    arena_y_min:  -3.5
+    arena_y_max:   3.5
