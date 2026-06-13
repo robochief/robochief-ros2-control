@@ -9,14 +9,14 @@ This package (`robochief_ros2_control`) implements a complete `ros2_control` har
 ## 2. Hardware Topology
 
 ```
-[Jetson Orin Nano] ──USB CDC── [VESC #1, can_id=1] ──CAN @ 500 kbps── [VESC #2, can_id=2]
+[Jetson Orin Nano] ──USB CDC── [VESC #1, can_id=1] ──CAN @ 1 mbps── [VESC #2, can_id=2]
                                                                      └─ [VESC #3, can_id=3]
 ```
 
 Three omni wheels at 120° spacing:
-- Wheel 1 at **90°** (front)
-- Wheel 2 at **210°** (rear-left)
-- Wheel 3 at **330°** (rear-right)
+- Wheel 1 at **0°** (front)
+- Wheel 2 at **120°** (rear-left)
+- Wheel 3 at **240°** (rear-right)
 
 Angles measured counter-clockwise from the robot's +x axis (REP-103 convention). VESC #1 is the USB master; VESCs #2 and #3 are CAN slaves reached via `COMM_FORWARD_CAN`.
 
@@ -155,7 +155,7 @@ ros2 launch robochief_ros2_control bringup.launch.py
 | `pole_pairs` | `7` | Count pole pairs on your motor. Spin the motor one revolution by hand and count eRPM pulses via VESC Tool → `7` is typical for hub motors. |
 | `wheel_radius` | `0.0485` m | Measure the omni wheel contact-patch radius with calipers. |
 | `base_radius` | `0.165` m | Measure the distance from robot center to each wheel contact patch. |
-| `wheel_angles_deg` | `[90, 210, 330]` | Verify by commanding `vx=0.1, vy=0, wz=0`: wheel 1 (front, 90°) should not rotate; wheels 2 and 3 should rotate with equal speed and opposite sign. |
+| `wheel_angles_deg` | `[0, 120, 240]` | Verify by commanding `vx=0.1, vy=0, wz=0`: wheel 1 (front, 0°) should not rotate; wheels 2 and 3 should rotate with equal speed and opposite sign. |
 | `gear_ratio` | `1.0` | Set to motor:wheel reduction ratio if using a gearbox. |
 
 Velocity verification:
@@ -169,7 +169,76 @@ ros2 topic echo /joint_states
 
 ---
 
-## 9. robot_localization Integration Note
+## 9. Vicon Motion Capture Integration
+
+The `robochief-vicon-subscriber-ros2` package bridges Vicon to ROS 2. Two launch modes exist: direct SDK connection (`vicon.launch.py`) and MQTT bridge (`mqtt.launch.py`). The direct connection is preferred when the robot PC can reach the Vicon PC over the network.
+
+### Setup
+
+1. Set the Vicon subject name in `config/config.yaml`:
+   ```yaml
+   vicon_names:
+     rc02: ""   # key = Vicon subject name, value = ROS name override (empty = use as-is)
+   ```
+
+2. Launch the Vicon bridge first:
+   ```bash
+   source ~/ros2_ws/install/setup.bash
+   ros2 launch vicon_subscriber vicon.launch.py
+   ```
+
+3. Launch the robot with Vicon as the pose source:
+   ```bash
+   ROBOCHIEF_NAME=rc02 ros2 launch robochief_ros2_control bringup.launch.py \
+     use_namespace:=true use_planner:=true use_vicon:=true
+   ```
+
+### Topics Published (per robot)
+
+| Topic | Type | Description |
+|---|---|---|
+| `/{robot_name}/odom_vicon` | `nav_msgs/Odometry` | Pose in Vicon world frame — used by planner |
+| `/{robot_name}/vicon_pose` | `geometry_msgs/PoseStamped` | Raw Vicon pose |
+| TF | — | `map → {robot}/odom → {robot}/base_footprint` |
+
+### TF Tree with Vicon Active
+
+```
+map
+└── rc02/odom          ← identity (Vicon world = map frame)
+    └── rc02/base_footprint
+odom                   ← wheel odometry
+    └── base_link
+        ├── wheel_1_link
+        ├── wheel_2_link
+        └── wheel_3_link
+```
+
+### Coordinate Frame Notes
+
+- The Vicon world origin is whatever was calibrated in Vicon Tracker. Position the robot there before zeroing.
+- `odom_origin` is set to identity at startup — the published pose is the raw Vicon world position. **Restart the bridge after re-calibrating the Vicon origin.**
+- When `use_vicon:=true`, `bringup.launch.py` automatically sets `plan_frame` to `map` so path visualisation markers in RViz display in the correct frame.
+
+### ROS Domain ID
+
+All nodes launched via `bringup.launch.py` run on `ROS_DOMAIN_ID=130`. Set this in your shell before using `ros2` CLI commands on the robot:
+
+```bash
+export ROS_DOMAIN_ID=130
+```
+
+### Time Sync
+
+Vicon timestamps must be synchronised with the robot PC. Add to `/etc/chrony/chrony.conf` on the robot:
+
+```
+server cris.local iburst minpoll 5 maxpoll 6
+```
+
+---
+
+## 10. robot_localization Integration Note
 
 When adding an EKF node from `robot_localization`, disable the controller's TF broadcast so the EKF owns the `odom → base_link` transform:
 
@@ -185,7 +254,7 @@ The EKF node should subscribe to `/odom` as one of its inputs and fuse it with I
 
 ---
 
-## 10. Known Limitations
+## 11. Known Limitations
 
 - **Hall sensor quantization**: At low wheel speeds (< ~0.5 rad/s), hall sensor step quantization causes noisy velocity readings. Consider a low-pass filter on the state if needed for your application.
 - **CAN-forward latency**: Commands to VESCs #2 and #3 have ~1–2 ms additional latency compared to the USB-connected VESC #1. This is negligible at 100 Hz control rate but worth noting for tight timing analysis.
