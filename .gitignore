@@ -5,3 +5,5 @@ log/
 prompt.md
 *.pyc
 __pycache__/
+.vscode/settings.json
+.vscode/c_cpp_properties.json
