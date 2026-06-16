@@ -27,6 +27,7 @@ def generate_launch_description():
     use_planner       = LaunchConfiguration('use_planner')
     use_wp_follower   = LaunchConfiguration('use_wp_follower')
     use_namespace     = LaunchConfiguration('use_namespace')
+    use_vicon         = LaunchConfiguration('use_vicon')
 
     declare_mock = DeclareLaunchArgument(
         'use_mock_hardware',
@@ -53,12 +54,19 @@ def generate_launch_description():
         default_value='false',
         description=f'Prefix all robot topics with /{robot_name}/ (set ROBOCHIEF_NAME env var to change)',
     )
+    declare_vicon = DeclareLaunchArgument(
+        'use_vicon',
+        default_value='false',
+        description='Use Vicon motion capture as the pose source instead of wheel odometry',
+    )
 
     # Topic strings — absolute when use_namespace=false, namespaced when true.
     odom_topic      = _ns_topic(robot_name, use_namespace, '/odom')
     cmd_vel_topic   = _ns_topic(robot_name, use_namespace, '/cmd_vel')
     goal_pose_topic = _ns_topic(robot_name, use_namespace, '/goal_pose')
     vicon_topic     = f'/{robot_name}/odom_vicon'   # always namespaced
+    # Vicon publishes in the 'map' frame; wheel odom uses 'odom'.
+    plan_frame      = PythonExpression(['"map" if "', use_vicon, '" == "true" else "odom"'])
 
     # Node namespace for planner/wp_follower only — empty when use_namespace=false.
     node_namespace = PythonExpression(['"', robot_name, '" if "', use_namespace, '" == "true" else ""'])
@@ -117,6 +125,17 @@ def generate_launch_description():
         parameters=[arena_yaml],
     )
 
+    # Bridges rc02/base_footprint (Vicon) → base_link (URDF) so the TF tree
+    # is connected and RViz can display the robot model moving with Vicon.
+    vicon_tf_bridge_node = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='vicon_base_link_bridge',
+        arguments=['0', '0', '0', '0', '0', '0',
+                   f'{robot_name}/base_footprint', 'base_link'],
+        condition=IfCondition(use_vicon),
+    )
+
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
@@ -143,7 +162,7 @@ def generate_launch_description():
             'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
             'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
-            'max_linear_vel':          10.0,   # peak speed cap
+            'max_linear_vel':           2.0,   # peak speed cap (initial test limit)
             'max_angular_vel':          4.0,
             'max_lat_acc':              3.0,   # cornering -> curve slow-down
             'max_linear_acc':           5.0,   # longitudinal speed ramp
@@ -156,7 +175,8 @@ def generate_launch_description():
             'goal_tolerance_heading':   0.1,
             'spline_tension':           0.5,
             'num_path_points':          500,
-            'use_vicon': False,
+            'use_vicon': use_vicon,
+            'plan_frame': plan_frame,
             'odom_topic': odom_topic,
             'vicon_topic': vicon_topic,
             'cmd_vel_topic': cmd_vel_topic,
@@ -183,7 +203,7 @@ def generate_launch_description():
             'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
             'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
-            'max_linear_vel':          10.0,   # peak speed cap
+            'max_linear_vel':           2.0,   # peak speed cap (initial test limit)
             'max_angular_vel':          4.0,
             'max_lat_acc':              3.0,   # cornering -> curve slow-down
             'max_linear_acc':           5.0,   # longitudinal speed ramp
@@ -195,7 +215,8 @@ def generate_launch_description():
             'goal_tolerance_heading':   0.1,
             'spline_tension':           0.5,
             'pts_per_segment':          150,
-            'use_vicon':             False,
+            'use_vicon':             use_vicon,
+            'plan_frame':            plan_frame,
             'odom_topic':           odom_topic,
             'vicon_topic':          vicon_topic,
             'cmd_vel_topic':        cmd_vel_topic,
@@ -209,6 +230,7 @@ def generate_launch_description():
         declare_planner,
         declare_wp_follower,
         declare_namespace,
+        declare_vicon,
         robot_state_publisher_node,
         control_node,
         joint_state_broadcaster_spawner,
@@ -219,6 +241,7 @@ def generate_launch_description():
             )
         ),
         arena_boundary_node,
+        vicon_tf_bridge_node,
         rviz_node,
         planner_node,
         wp_follower_node,

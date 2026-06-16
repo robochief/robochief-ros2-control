@@ -120,6 +120,7 @@ class PlannerController(Node):
         self.declare_parameter('spline_tension', 0.5, _frange(0.1, 1.0))
         self.declare_parameter('num_path_points', 300, _irange(50, 1000))
         self.declare_parameter('use_vicon', False)
+        self.declare_parameter('plan_frame', 'odom')
         self.declare_parameter('odom_topic', '/odom')
         self.declare_parameter('vicon_topic', '/odom_vicon')
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
@@ -193,6 +194,8 @@ class PlannerController(Node):
             p('max_angular_acc').value,
             p('max_angular_jerk').value,
         )
+
+        self._plan_frame = p('plan_frame').value
 
         # --- ROS interfaces ---
         if p('use_vicon').value:
@@ -579,7 +582,7 @@ class PlannerController(Node):
             return
 
         marker = Marker()
-        marker.header.frame_id = 'odom'
+        marker.header.frame_id = self._plan_frame
         marker.header.stamp = self.get_clock().now().to_msg()
         marker.ns = 'planner'
         marker.id = self._MARKER_PATH
@@ -605,7 +608,7 @@ class PlannerController(Node):
 
     def _clear_path_marker(self) -> None:
         marker = Marker()
-        marker.header.frame_id = 'odom'
+        marker.header.frame_id = self._plan_frame
         marker.header.stamp = self.get_clock().now().to_msg()
         marker.ns = 'planner'
         marker.id = self._MARKER_PATH
