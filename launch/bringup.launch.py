@@ -67,6 +67,9 @@ def generate_launch_description():
     vicon_topic     = f'/{robot_name}/odom_vicon'   # always namespaced
     # Vicon publishes in the 'map' frame; wheel odom uses 'odom'.
     plan_frame      = PythonExpression(['"map" if "', use_vicon, '" == "true" else "odom"'])
+    # When Vicon is active, suppress odom→base_link TF from the controller
+    # so the Vicon chain (map→rc02/odom→rc02/base_footprint→base_link) is uncontested.
+    controller_publish_tf = PythonExpression(['"false" if "', use_vicon, '" == "true" else "true"'])
 
     # Node namespace for planner/wp_follower only — empty when use_namespace=false.
     node_namespace = PythonExpression(['"', robot_name, '" if "', use_namespace, '" == "true" else ""'])
@@ -95,7 +98,8 @@ def generate_launch_description():
     control_node = Node(
         package='controller_manager',
         executable='ros2_control_node',
-        parameters=[robot_description, controllers_yaml],
+        parameters=[robot_description, controllers_yaml,
+                    {'omni_drive_controller': {'publish_tf': controller_publish_tf}}],
         output='screen',
         remappings=[
             ('/odom',    odom_topic),
