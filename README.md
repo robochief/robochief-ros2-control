@@ -152,11 +152,11 @@ ros2 launch robochief_ros2_control bringup.launch.py
 
 | Parameter | Default | How to calibrate |
 |---|---|---|
-| `pole_pairs` | `7` | Count pole pairs on your motor. Spin the motor one revolution by hand and count eRPM pulses via VESC Tool → `7` is typical for hub motors. |
+| `pole_pairs` | `2` | Motor has 4 poles → 2 pole pairs. Confirm in VESC Tool motor detection. |
 | `wheel_radius` | `0.0485` m | Measure the omni wheel contact-patch radius with calipers. |
 | `base_radius` | `0.165` m | Measure the distance from robot center to each wheel contact patch. |
 | `wheel_angles_deg` | `[0, 120, 240]` | Verify by commanding `vx=0.1, vy=0, wz=0`: wheel 1 (front, 0°) should not rotate; wheels 2 and 3 should rotate with equal speed and opposite sign. |
-| `gear_ratio` | `1.0` | Set to motor:wheel reduction ratio if using a gearbox. |
+| `gear_ratio` | `4.3` | 4.3:1 planetary gearbox. Rated output: 930 RPM, 10.2 kg·cm @ 24 V / 7 A. |
 
 Velocity verification:
 ```bash
