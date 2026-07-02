@@ -15,8 +15,8 @@
           <param name="can_id_w1">1</param>
           <param name="can_id_w2">2</param>
           <param name="can_id_w3">3</param>
-          <param name="pole_pairs">2</param>
-          <param name="gear_ratio">4.3</param>
+          <param name="pole_pairs">7</param>
+          <param name="gear_ratio">1.0</param>
           <param name="use_tachometer_position">true</param>
           <param name="invert_w1">true</param>
           <param name="invert_w2">true</param>

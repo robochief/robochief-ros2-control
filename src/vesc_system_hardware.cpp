@@ -36,8 +36,8 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
   can_ids_[0] = static_cast<uint8_t>(std::stoul(get_param("can_id_w1", "1")));
   can_ids_[1] = static_cast<uint8_t>(std::stoul(get_param("can_id_w2", "2")));
   can_ids_[2] = static_cast<uint8_t>(std::stoul(get_param("can_id_w3", "3")));
-  pole_pairs_ = std::stoi(get_param("pole_pairs", "2"));
-  gear_ratio_ = std::stod(get_param("gear_ratio", "4.3"));
+  pole_pairs_ = std::stoi(get_param("pole_pairs", "7"));
+  gear_ratio_ = std::stod(get_param("gear_ratio", "1.0"));
   use_tachometer_position_ = (get_param("use_tachometer_position", "true") == "true");
   invert_[0] = (get_param("invert_w1", "false") == "true");
   invert_[1] = (get_param("invert_w2", "false") == "true");
