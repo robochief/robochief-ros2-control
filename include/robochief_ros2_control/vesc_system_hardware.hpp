@@ -44,8 +44,8 @@ private:
   std::string serial_device_;
   uint32_t baud_{115200};
   std::array<uint8_t, 3> can_ids_{1, 2, 3};
-  int pole_pairs_{2};
-  double gear_ratio_{4.3};
+  int pole_pairs_{7};
+  double gear_ratio_{1.0};
   bool use_tachometer_position_{true};
   std::array<bool, 3> invert_{false, false, false};
   int command_timeout_ms_{200};
