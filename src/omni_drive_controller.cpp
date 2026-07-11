@@ -32,8 +32,8 @@ OmniDriveController::state_interface_configuration() const {
 
 controller_interface::CallbackReturn OmniDriveController::on_init() {
   auto_declare<std::vector<std::string>>("wheel_joint_names", {});
-  auto_declare<double>("wheel_radius", 0.0485);
-  auto_declare<double>("base_radius", 0.165);
+  auto_declare<double>("wheel_radius", 0.05);
+  auto_declare<double>("base_radius", 0.195);
   auto_declare<std::vector<double>>("wheel_angles_deg", {0.0, 120.0, 240.0});
   auto_declare<double>("cmd_vel_timeout", 0.5);
   auto_declare<bool>("use_stamped_vel", false);

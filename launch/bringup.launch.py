@@ -89,6 +89,12 @@ def generate_launch_description():
         output='screen',
     )
 
+    # In Vicon mode the vicon bridge parents base_footprint, so the controller's
+    # odom->base_footprint TF must not be published (a frame can't have two
+    # parents). Remap its /tf to a dead-end topic instead of touching the yaml.
+    controller_tf_topic = PythonExpression(
+        ['"/tf_wheel_odom_unused" if "', use_vicon, '" == "true" else "/tf"'])
+
     # Hardware stack stays at root level so controllers.yaml key matching works.
     # When use_namespace=true, remap the controller's /odom and /cmd_vel outputs
     # to the namespaced topics so they connect to the namespaced planner/wp_follower.
@@ -100,6 +106,7 @@ def generate_launch_description():
         remappings=[
             ('/odom',    odom_topic),
             ('/cmd_vel', cmd_vel_topic),
+            ('/tf',      controller_tf_topic),
         ],
     )
 
@@ -125,14 +132,16 @@ def generate_launch_description():
         parameters=[arena_yaml],
     )
 
-    # Bridges rc02/base_footprint (Vicon) → base_link (URDF) so the TF tree
-    # is connected and RViz can display the robot model moving with Vicon.
+    # Bridges rc02/base_footprint (Vicon) → base_footprint (URDF root) so the
+    # TF tree is connected and RViz can display the robot model moving with
+    # Vicon. Must NOT target base_link — robot_state_publisher already parents
+    # it under base_footprint, and a second parent would break the TF tree.
     vicon_tf_bridge_node = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
         name='vicon_base_link_bridge',
         arguments=['0', '0', '0', '0', '0', '0',
-                   f'{robot_name}/base_footprint', 'base_link'],
+                   f'{robot_name}/base_footprint', 'base_footprint'],
         condition=IfCondition(use_vicon),
     )
 
@@ -162,7 +171,7 @@ def generate_launch_description():
             'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
             'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
-            'max_linear_vel':           2.0,   # peak speed cap (initial test limit)
+            'max_linear_vel':           1.0,   # peak speed cap (initial test limit)
             'max_angular_vel':          4.0,
             'max_lat_acc':              3.0,   # cornering -> curve slow-down
             'max_linear_acc':           5.0,   # longitudinal speed ramp
@@ -203,7 +212,7 @@ def generate_launch_description():
             'kd_pos':                   1.0,   # velocity-error damping (anti-ring)
             'kp_heading':               3.0,
             'kd_heading':               0.0,   # yaw-rate damping (raise if yaw hunts)
-            'max_linear_vel':           2.0,   # peak speed cap (initial test limit)
+            'max_linear_vel':           1.0,   # peak speed cap (initial test limit)
             'max_angular_vel':          4.0,
             'max_lat_acc':              3.0,   # cornering -> curve slow-down
             'max_linear_acc':           5.0,   # longitudinal speed ramp

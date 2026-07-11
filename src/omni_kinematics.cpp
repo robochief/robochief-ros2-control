@@ -50,15 +50,17 @@ static Mat3 mat_inv(const Mat3& A) {
 }
 
 // Build the kinematic matrix J (3x3):
-// theta_i is the radial (axle) angle; rolling direction is tangential = theta_i + 90 deg.
-// Row i: [-sin(theta_i), cos(theta_i), L]
+// theta_i is the radial (axle) angle; positive joint rotation is about the
+// OUTWARD radial axis (robochief_description convention), which drives the
+// robot along the tangential direction theta_i - 90 deg.
+// Row i: [sin(theta_i), -cos(theta_i), -L]
 // so that r * w_i = J_row_i . [vx, vy, wz]
 static Mat3 build_J(const OmniGeometry& g) {
   Mat3 J{};
   for (int i = 0; i < 3; ++i) {
-    J[i * 3 + 0] = -std::sin(g.wheel_angles_rad[i]);
-    J[i * 3 + 1] = std::cos(g.wheel_angles_rad[i]);
-    J[i * 3 + 2] = g.base_radius;
+    J[i * 3 + 0] = std::sin(g.wheel_angles_rad[i]);
+    J[i * 3 + 1] = -std::cos(g.wheel_angles_rad[i]);
+    J[i * 3 + 2] = -g.base_radius;
   }
   return J;
 }
@@ -68,7 +70,7 @@ std::array<double, 3> inverse_kinematics(const OmniGeometry& g, const Twist2D& t
   std::array<double, 3> w{};
   for (int i = 0; i < 3; ++i) {
     double theta = g.wheel_angles_rad[i];
-    double wi = inv_r * (-std::sin(theta) * t.vx + std::cos(theta) * t.vy + g.base_radius * t.wz);
+    double wi = inv_r * (std::sin(theta) * t.vx - std::cos(theta) * t.vy - g.base_radius * t.wz);
     w[i] = g.invert[i] ? -wi : wi;
   }
   return w;

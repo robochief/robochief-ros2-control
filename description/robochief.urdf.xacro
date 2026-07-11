@@ -2,81 +2,13 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="robochief">
 
   <xacro:arg name="use_mock_hardware" default="false"/>
+
+  <!-- Robot body + wheels come from the shared description package.
+       Its wheel joints rotate about the OUTWARD radial axis (axis 0 1 0 in a
+       frame yawed so +y points away from the robot center) — the kinematics in
+       omni_kinematics.cpp follow that convention. -->
+  <xacro:include filename="$(find robochief_description)/urdf/robochief.xacro"/>
   <xacro:include filename="$(find robochief_ros2_control)/description/robochief.ros2_control.xacro"/>
-
-  <!-- Base link: cylinder 0.33 m diameter, 0.1 m height -->
-  <link name="base_link">
-    <visual>
-      <geometry>
-        <cylinder radius="0.165" length="0.1"/>
-      </geometry>
-      <material name="grey">
-        <color rgba="0.6 0.6 0.6 1.0"/>
-      </material>
-    </visual>
-    <collision>
-      <geometry>
-        <cylinder radius="0.165" length="0.1"/>
-      </geometry>
-    </collision>
-    <inertial>
-      <mass value="5.0"/>
-      <inertia ixx="0.050" ixy="0.0" ixz="0.0" iyy="0.050" iyz="0.0" izz="0.070"/>
-    </inertial>
-  </link>
-
-  <!-- Wheel frame: joint origin rpy="0 pi/2 theta" rotates local Z to point radially outward.
-       Cylinder visual needs no rpy — its Z axis IS the axle. Joint axis="0 0 -1" = inward radial,
-       which gives the sign convention consistent with the kiwi-drive kinematic matrix. -->
-  <xacro:macro name="wheel_link" params="name">
-    <link name="${name}">
-      <visual>
-        <geometry>
-          <cylinder radius="0.0485" length="0.03"/>
-        </geometry>
-        <material name="dark_gray">
-          <color rgba="0.15 0.15 0.15 1.0"/>
-        </material>
-      </visual>
-      <collision>
-        <geometry>
-          <cylinder radius="0.0485" length="0.03"/>
-        </geometry>
-      </collision>
-      <inertial>
-        <mass value="0.3"/>
-        <inertia ixx="0.001" ixy="0.0" ixz="0.0" iyy="0.001" iyz="0.0" izz="0.001"/>
-      </inertial>
-    </link>
-  </xacro:macro>
-
-  <xacro:wheel_link name="wheel_1_link"/>
-  <xacro:wheel_link name="wheel_2_link"/>
-  <xacro:wheel_link name="wheel_3_link"/>
-
-  <!-- Wheel 1: 0 deg (along +X). rpy="0 1.5708 0" -> local Z = [1, 0, 0] (radial) -->
-  <joint name="wheel_1_joint" type="continuous">
-    <parent link="base_link"/>
-    <child link="wheel_1_link"/>
-    <origin xyz="0.165 0.0 -0.05" rpy="0 1.5708 0"/>
-    <axis xyz="0 0 -1"/>
-  </joint>
-
-  <!-- Wheel 2: 120 deg. rpy="0 1.5708 2.0944" -> local Z = [-0.5, 0.866, 0] (radial) -->
-  <joint name="wheel_2_joint" type="continuous">
-    <parent link="base_link"/>
-    <child link="wheel_2_link"/>
-    <origin xyz="-0.0825 0.14289 -0.05" rpy="0 1.5708 2.0944"/>
-    <axis xyz="0 0 -1"/>
-  </joint>
-
-  <!-- Wheel 3: 240 deg. rpy="0 1.5708 4.1888" -> local Z = [-0.5, -0.866, 0] (radial) -->
-  <joint name="wheel_3_joint" type="continuous">
-    <parent link="base_link"/>
-    <child link="wheel_3_link"/>
-    <origin xyz="-0.0825 -0.14289 -0.05" rpy="0 1.5708 4.1888"/>
-    <axis xyz="0 0 -1"/>
-  </joint>
 
   <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)"/>
 

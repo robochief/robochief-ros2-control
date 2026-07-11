@@ -9,8 +9,8 @@ using namespace robochief_ros2_control;
 
 static OmniGeometry default_geometry() {
   OmniGeometry g;
-  g.wheel_radius = 0.0485;
-  g.base_radius = 0.165;
+  g.wheel_radius = 0.05;
+  g.base_radius = 0.195;
   // 0, 120, 240 degrees in radians
   g.wheel_angles_rad = {
     0.0,
@@ -43,23 +43,23 @@ TEST(OmniKinematics, ForwardInverseRoundTrip) {
 }
 
 TEST(OmniKinematics, PureForwardWheel1ZeroAndSymmetry) {
-  // Kinematic formula: w_i = (1/r)*[-sin(theta_i)*vx + cos(theta_i)*vy + L*wz]
-  // theta_0 = 0 deg: -sin(0)=0, so w_0 = 0 for (vx=1, vy=0, wz=0)
-  // theta_1 = 120 deg: -sin(120)=-sqrt(3)/2 -> w_1 = -sqrt(3)/(2r)
-  // theta_2 = 240 deg: -sin(240)=+sqrt(3)/2 -> w_2 = +sqrt(3)/(2r)
+  // Kinematic formula (outward-radial axis): w_i = (1/r)*[sin(theta_i)*vx - cos(theta_i)*vy - L*wz]
+  // theta_0 = 0 deg: sin(0)=0, so w_0 = 0 for (vx=1, vy=0, wz=0)
+  // theta_1 = 120 deg: sin(120)=+sqrt(3)/2 -> w_1 = +sqrt(3)/(2r)
+  // theta_2 = 240 deg: sin(240)=-sqrt(3)/2 -> w_2 = -sqrt(3)/(2r)
   // w_1 and w_2 are opposite in sign
   auto g = default_geometry();
   Twist2D t{1.0, 0.0, 0.0};
   auto w = inverse_kinematics(g, t);
 
-  EXPECT_NEAR(w[0], 0.0, 1e-9) << "Wheel 1 at 0 deg should have omega=0 for pure vx";
-  EXPECT_NEAR(w[1], -w[2], 1e-9) << "Wheels 2 and 3 should be equal and opposite for pure vx";
-  EXPECT_LT(w[1], 0.0) << "Wheel 2 at 120 deg should be negative for pure vx=1";
-  EXPECT_GT(w[2], 0.0) << "Wheel 3 at 240 deg should be positive for pure vx=1";
+  EXPECT_NEAR(w[0], 0.0, 1e-9) << "Front wheel at 0 deg should have omega=0 for pure vx";
+  EXPECT_NEAR(w[1], -w[2], 1e-9) << "Rear wheels should be equal and opposite for pure vx";
+  EXPECT_GT(w[1], 0.0) << "Rear-left wheel at 120 deg should be positive for pure vx=1";
+  EXPECT_LT(w[2], 0.0) << "Rear-right wheel at 240 deg should be negative for pure vx=1";
 }
 
 TEST(OmniKinematics, PureRotationAllWheelsEqual) {
-  // w_i = (1/r)*[0*vx + 0*vy + L*wz] = L*wz/r for all i
+  // w_i = (1/r)*[0*vx - 0*vy - L*wz] = -L*wz/r for all i
   auto g = default_geometry();
   Twist2D t{0.0, 0.0, 1.0};
   auto w = inverse_kinematics(g, t);
@@ -67,7 +67,7 @@ TEST(OmniKinematics, PureRotationAllWheelsEqual) {
   EXPECT_NEAR(w[0], w[1], 1e-9) << "Pure rotation: all wheels should be equal";
   EXPECT_NEAR(w[1], w[2], 1e-9) << "Pure rotation: all wheels should be equal";
 
-  double expected = g.base_radius * 1.0 / g.wheel_radius;
+  double expected = -g.base_radius * 1.0 / g.wheel_radius;
   EXPECT_NEAR(w[0], expected, 1e-9);
 }
 

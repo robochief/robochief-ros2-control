@@ -5,8 +5,8 @@
 namespace robochief_ros2_control {
 
 struct OmniGeometry {
-  double wheel_radius{0.0485};
-  double base_radius{0.165};
+  double wheel_radius{0.05};
+  double base_radius{0.195};
   std::array<double, 3> wheel_angles_rad{};
   std::array<bool, 3> invert{false, false, false};
 };
@@ -18,7 +18,9 @@ struct Twist2D {
 };
 
 /// Compute per-wheel angular velocities from a body twist.
-/// w_i = (1/r) * [cos(theta_i)*vx + sin(theta_i)*vy + L*wz]
+/// Positive joint rotation is about the outward radial axis
+/// (robochief_description URDF convention):
+/// w_i = (1/r) * [sin(theta_i)*vx - cos(theta_i)*vy - L*wz]
 /// Invert flag negates the result for that wheel.
 std::array<double, 3> inverse_kinematics(const OmniGeometry& g, const Twist2D& t);
 

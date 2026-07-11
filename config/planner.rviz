@@ -54,11 +54,11 @@ Visualization Manager:
           Value: true
         odom:
           Value: true
-        wheel_1_link:
+        wheel_front_link:
           Value: true
-        wheel_2_link:
+        wheel_rear_left_link:
           Value: true
-        wheel_3_link:
+        wheel_rear_right_link:
           Value: true
       Marker Scale: 0.10000000149011612
       Name: TF
@@ -68,11 +68,11 @@ Visualization Manager:
       Tree:
         odom:
           base_link:
-            wheel_1_link:
+            wheel_front_link:
               {}
-            wheel_2_link:
+            wheel_rear_left_link:
               {}
-            wheel_3_link:
+            wheel_rear_right_link:
               {}
       Update Interval: 0
       Value: true
@@ -99,17 +99,17 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        wheel_1_link:
+        wheel_front_link:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        wheel_2_link:
+        wheel_rear_left_link:
           Alpha: 1
           Show Axes: false
           Show Trail: false
           Value: true
-        wheel_3_link:
+        wheel_rear_right_link:
           Alpha: 1
           Show Axes: false
           Show Trail: false
