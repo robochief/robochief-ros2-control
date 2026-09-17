@@ -1,5 +1,6 @@
 #include "robochief_ros2_control/omni_kinematics.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -99,6 +100,62 @@ Twist2D forward_kinematics(const OmniGeometry& g, const std::array<double, 3>& w
     t.wz += pinv[2 * 3 + j] * rw;
   }
   return t;
+}
+
+
+Twist2D slip_feedforward(const Twist2D& cmd, const Twist2D& accel, double gain) {
+  Twist2D out = cmd;
+  if (gain != 0.0) {
+    out.vx += gain * accel.vx * std::abs(cmd.vx);
+    out.vy += gain * accel.vy * std::abs(cmd.vy);
+  }
+  return out;
+}
+
+std::array<double, 3> budget_wheels(const OmniGeometry& g, const Twist2D& cmd,
+                                    double max_wheel_speed) {
+  const std::array<double, 3> full = inverse_kinematics(g, cmd);
+  if (max_wheel_speed <= 0.0) return full;
+
+  double full_mag = 0.0;
+  for (double w : full) full_mag = std::max(full_mag, std::abs(w));
+  // Common case: it already fits. Return the single-call result rather than a
+  // recomposed one, so the budget is bit-identical to no budget at all when it
+  // is not binding -- recombining the two halves differs in the last ulp, which
+  // would be a silent behaviour change on every ordinary command.
+  if (full_mag <= max_wheel_speed) return full;
+
+  // Split by superposition -- inverse_kinematics is linear, so the two parts
+  // sum back to the full command, and going through it twice keeps the invert
+  // flags and wheel angles in one place instead of re-deriving them here.
+  const std::array<double, 3> w_tr = inverse_kinematics(g, Twist2D{cmd.vx, cmd.vy, 0.0});
+  const std::array<double, 3> w_yaw = inverse_kinematics(g, Twist2D{0.0, 0.0, cmd.wz});
+
+  double yaw_mag = 0.0;
+  for (double w : w_yaw) yaw_mag = std::max(yaw_mag, std::abs(w));
+
+  std::array<double, 3> out{};
+  if (yaw_mag >= max_wheel_speed) {
+    // Yaw alone fills the budget. Translation gets nothing; scaling yaw down to
+    // fit is still better than clipping it per wheel, which would distort the
+    // rotation into a translation.
+    const double s = max_wheel_speed / yaw_mag;
+    for (int i = 0; i < 3; ++i) out[i] = w_yaw[i] * s;
+    return out;
+  }
+
+  // Reserve the yaw magnitude on every wheel, then fit translation in what is
+  // left. Using the worst-case yaw magnitude for all three is conservative --
+  // a per-wheel bound would allow slightly more translation -- but it cannot
+  // overshoot on any wheel, and being wrong here means a wheel clips, which is
+  // the failure this exists to prevent.
+  const double headroom = max_wheel_speed - yaw_mag;
+  double s = 1.0;
+  for (double w : w_tr) {
+    if (std::abs(w) > 1e-9) s = std::min(s, headroom / std::abs(w));
+  }
+  for (int i = 0; i < 3; ++i) out[i] = w_tr[i] * s + w_yaw[i];
+  return out;
 }
 
 }  // namespace robochief_ros2_control
