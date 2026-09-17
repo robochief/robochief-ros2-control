@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<library path="mp1_bridge_hardware">
+  <class name="robochief_ros2_control/Mp1BridgeSystemHardware"
+         type="robochief_ros2_control::Mp1BridgeSystemHardware"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      Passthrough hardware interface: sends per-wheel velocity setpoints to the
+      STM32MP1 over ZMQ (Downlink); the M4 relays them to the VESCs over CAN.
+      Reads IMU and bus voltage back over the ZMQ uplink.
+    </description>
+  </class>
+</library>
