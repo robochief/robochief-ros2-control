@@ -1,14 +1,42 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="robochief_ros2_control" params="use_mock_hardware:=false">
+  <xacro:macro name="robochief_ros2_control"
+               params="use_mock_hardware:=false use_gazebo:=false
+                       use_mp1_passthrough:=false bridge_host:=127.0.0.1">
     <ros2_control name="Robochief" type="system">
       <hardware>
+        <xacro:if value="${use_gazebo}">
+          <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+        </xacro:if>
+        <xacro:unless value="${use_gazebo}">
         <xacro:if value="${use_mock_hardware}">
           <plugin>mock_components/GenericSystem</plugin>
           <param name="calculate_dynamics">true</param>
         </xacro:if>
         <xacro:unless value="${use_mock_hardware}">
+        <xacro:if value="${use_mp1_passthrough}">
+          <!-- mp1-passthrough: wheel setpoints go to the STM32MP1 over ZMQ; the
+               M4 (in RC PASS mode) relays them to the VESCs over CAN. IMU + bus
+               voltage come back on the uplink. -->
+          <plugin>robochief_ros2_control/Mp1BridgeSystemHardware</plugin>
+          <param name="bridge_host">${bridge_host}</param>
+          <param name="downlink_port">5555</param>
+          <param name="uplink_port">5556</param>
+          <!-- All three of vx/vy/wz drove the physical robot inverted relative to
+               teleop (verified on rc00, 2026-09-15). Since the mixer is linear,
+               negating every wheel's command is mathematically identical to
+               negating the whole commanded twist, so this one uniform flip
+               fixes all three axes at once, rather than three independent stick
+               sign errors. The M4's wheel_N_w_set sign convention (rad/s at the
+               wheel, matching JointStates) apparently runs opposite to what
+               inverse_kinematics() in omni_kinematics.cpp produces. -->
+          <param name="invert_w1">true</param>
+          <param name="invert_w2">true</param>
+          <param name="invert_w3">true</param>
+          <param name="command_timeout_ms">200</param>
+        </xacro:if>
+        <xacro:unless value="${use_mp1_passthrough}">
           <plugin>robochief_ros2_control/VescSystemHardware</plugin>
           <param name="serial_device">/dev/vesc0</param>
           <param name="baud">115200</param>
@@ -25,6 +53,8 @@
           <param name="invert_w2">false</param>
           <param name="invert_w3">false</param>
           <param name="command_timeout_ms">200</param>
+        </xacro:unless>
+        </xacro:unless>
         </xacro:unless>
       </hardware>
       <!-- Order matters: hardware maps joints by index to can_id_w1..w3 -->
@@ -43,6 +73,25 @@
         <state_interface name="position"/>
         <state_interface name="velocity"/>
       </joint>
+      <!-- IMU + bus voltage, exported by the mp1-passthrough hardware only.
+           The controller claims imu/angular_velocity.z for closed-loop yaw. -->
+      <xacro:if value="${use_mp1_passthrough}">
+      <sensor name="imu">
+        <state_interface name="linear_acceleration.x"/>
+        <state_interface name="linear_acceleration.y"/>
+        <state_interface name="linear_acceleration.z"/>
+        <state_interface name="angular_velocity.x"/>
+        <state_interface name="angular_velocity.y"/>
+        <state_interface name="angular_velocity.z"/>
+        <state_interface name="orientation.x"/>
+        <state_interface name="orientation.y"/>
+        <state_interface name="orientation.z"/>
+        <state_interface name="orientation.w"/>
+      </sensor>
+      <sensor name="battery">
+        <state_interface name="voltage"/>
+      </sensor>
+      </xacro:if>
     </ros2_control>
   </xacro:macro>
 

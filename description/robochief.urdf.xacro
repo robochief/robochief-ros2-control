@@ -2,6 +2,9 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="robochief">
 
   <xacro:arg name="use_mock_hardware" default="false"/>
+  <xacro:arg name="use_gazebo" default="false"/>
+  <xacro:arg name="use_mp1_passthrough" default="false"/>
+  <xacro:arg name="bridge_host" default="127.0.0.1"/>
 
   <!-- Robot body + wheels come from the shared description package.
        Its wheel joints rotate about the OUTWARD radial axis (axis 0 1 0 in a
@@ -10,6 +13,7 @@
   <xacro:include filename="$(find robochief_description)/urdf/robochief.xacro"/>
   <xacro:include filename="$(find robochief_ros2_control)/description/robochief.ros2_control.xacro"/>
 
-  <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)"/>
+  <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)" use_gazebo="$(arg use_gazebo)"
+                                use_mp1_passthrough="$(arg use_mp1_passthrough)" bridge_host="$(arg bridge_host)"/>
 
 </robot>
