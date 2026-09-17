@@ -1,0 +1,149 @@
+controller_manager:
+  ros__parameters:
+    # 2026-09-15: raised 100 -> 250 to test whether shrinking the "wait for
+    # the next poll" component of the round trip (M4/bridge produce data at
+    # ~500Hz; a slower control loop averages ~half a period of staleness on
+    # both send and receive) meaningfully reduces the measured ~20-40ms
+    # round-trip delay. Revert to 100 if the Jetson can't sustain this rate
+    # (CPU headroom is already tight -- FIFO RT scheduling isn't available).
+    update_rate: 250
+    thread_priority: 50
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    omni_drive_controller:
+      type: robochief_ros2_control/OmniDriveController
+
+    # Publishes the raw IMU as a proper sensor_msgs/Imu topic (/imu/data), for
+    # bagging alongside omni_drive_controller's ~/controlled_cmd debug topic
+    # and /joint_states -- lets a recording show measurement, PID output, and
+    # final wheel commands on the same timeline. mp1-passthrough only: the imu
+    # sensor interface it reads only exists in that hardware config.
+    imu_sensor_broadcaster:
+      type: imu_sensor_broadcaster/IMUSensorBroadcaster
+
+imu_sensor_broadcaster:
+  ros__parameters:
+    sensor_name: imu
+    frame_id: base_link
+
+omni_drive_controller:
+  ros__parameters:
+    wheel_joint_names: [wheel_front_joint, wheel_rear_left_joint, wheel_rear_right_joint]
+    wheel_radius: 0.05
+    base_radius: 0.195
+    wheel_angles_deg: [0.0, 120.0, 240.0]
+    cmd_vel_timeout: 0.5
+    # Wheel speed budget: translation yields to yaw rather than clipping any one
+    # wheel outright (see budget_wheels() in omni_kinematics.cpp). 0.0 (the
+    # controller's own compiled-in default) disables this entirely -- nothing
+    # then caps a combined vx+vy+wz command before it reaches the M4 uncapped.
+    # rc99 measured 196.3 rad/s as the real ceiling.
+    #
+    # 2026-09-15: at 100, a bagged test showed 18.5% of samples with a wheel
+    # pinned at the cap, including fast (~10 Hz, ~40 rad/s swing) oscillation
+    # while saturated -- the yaw PID's kp/setpoint terms aren't clamped (only
+    # the integral is, via i_clamp), so a combined command can ask for more
+    # than the budget allows and hunt around the ceiling once clipped. Raised
+    # to 180 (margin under rc99's measured ceiling, on the assumption rc00's
+    # drivetrain is comparable) to see how much of that saturation/hunting was
+    # just running out of headroom rather than a real anti-windup gap. If
+    # oscillation persists well below this cap, that confirms it's the latter
+    # and needs saturation-aware anti-windup in the PID itself, not more budget.
+    max_wheel_speed: 180.0
+    use_stamped_vel: false
+    publish_odom: true
+    publish_tf: true
+    odom_frame_id: odom
+    base_frame_id: base_footprint
+    twist_covariance_diagonal: [0.001, 0.001, 0.0, 0.0, 0.0, 0.01]
+    pose_covariance_diagonal: [0.001, 0.001, 0.0, 0.0, 0.0, 0.01]
+
+    # --- mp1-passthrough closed loop: open-loop translation, closed-loop yaw ---
+    # Yaw feedback is the MP1 IMU gyro-z (imu/angular_velocity.z), claimed only
+    # when closed_loop_yaw is true. Translation stays open-loop (pid_vx/vy = 0).
+    #
+    # SAFETY INCIDENT 2026-09-15: with this on and no yaw_deadband, the PID's
+    # integral wound up purely from the gyro-z's steady-state bias -- no cmd_vel
+    # was ever published -- and drove rc00 about 0.75 m on its own within ~30s of
+    # activation. It was left FALSE from then until now specifically so every
+    # drive test since (invert fix, max_wheel_speed) ran on pure open-loop yaw --
+    # the "spins out while strafing, steady not growing" behavior seen during
+    # that testing is the real, expected kinematic/friction coupling this closed
+    # loop exists to cancel, not a mistuned gain. Re-validate on a stand any time
+    # gyro_z_sign, i_clamp, or yaw_deadband changes before trusting it while
+    # driving -- same disarmed /joint_states-at-rest check as before.
+    closed_loop_yaw: true
+    # Flip if the reported IMU yaw sign is inverted (it was on the firmware side).
+    gyro_z_sign: 1.0
+    # Low-pass cutoff on the gyro-z reading before it enters the yaw PID.
+    # 2026-09-15: high-frequency oscillation persisted even with kd=0 (ruling
+    # out the derivative term), pointing at noise/micro-vibration in the raw
+    # measurement itself -- possibly wheel-command quantization (VESC ERPM is
+    # integer, ~81 steps per rad/s) exciting a real small physical wobble the
+    # gyro correctly senses, not necessarily sensor noise. 10 Hz is a
+    # deliberately gentle starting point (yaw commands from a joystick are
+    # well under 1-2 Hz); lower it only if chatter persists, and watch for
+    # tracking turning sluggish/laggy as the tradeoff.
+    yaw_filter_hz: 10.0
+    i_clamp: 5.0
+    # Errors smaller than this are treated as zero, so a nonzero gyro-z bias at
+    # rest cannot integrate into a real command -- but it also caps how well a
+    # real disturbance gets corrected: once |error| < deadband the integral
+    # simply stops accumulating, so the controller is content leaving up to this
+    # much steady-state error forever. 0.05 (10x the ~0.005 rad/s measured rest
+    # bias) was too loose for that -- tightened to 0.02 (4x margin) to let the
+    # loop actually close in on a real ~0.03-0.05 rad/s strafe disturbance.
+    # Re-run the disarmed at-rest check after this change, then retest strafing;
+    # if residual spin persists, raise kp before loosening this further.
+    yaw_deadband: 0.02
+    pid_vx:   [0.0, 0.0, 0.0]
+    pid_vy:   [0.0, 0.0, 0.0]
+    # Started from the Simulink CSV gains [5.5, 10.0, 0.02] (tuned at the
+    # firmware's 500 Hz loop).
+    #
+    # 2026-09-15 tuning log:
+    #  - [5.5, 10.0, 0.02]: sustained, non-decaying low-frequency oscillation
+    #    (a limit cycle -- pointed at excess integral gain).
+    #  - [5.5, 4.0, 0.05] (ki cut, kd raised for "damping"): still oscillated.
+    #  - [5.5, 1.5, 0.05] (ki cut further, kd untouched): oscillation shifted
+    #    to HIGHER frequency, amplitude looked smaller. That shift is the
+    #    signature of derivative-term noise amplification, not insufficient
+    #    damping -- AxisPid's kd term is an unfiltered backward difference,
+    #    (error-prev_error)/dt, and at 100 Hz (dt=0.01) that multiplies any
+    #    sample-to-sample gyro-z noise by ~100x before kd even scales it.
+    #    Raising kd in the prior step was therefore very likely the wrong
+    #    direction once ki stopped dominating.
+    #  - [5.5, 1.5, 0.0] (kd zeroed as a clean diagnostic): chatter persisted.
+    #    Added yaw_filter_hz (measurement LPF) -- still persisted.
+    #  - Bagged analysis (2 recordings, rc00, 2026-09-15) settled it: with
+    #    max_wheel_speed raised to 180 there is no wheel saturation involved,
+    #    and in one clean stretch /cmd_vel.angular.z jitter was EXACTLY 0 (a
+    #    perfectly steady operator setpoint) while controlled.wz still cycled
+    #    -3.07..+0.35 every ~0.1s. A steady setpoint with an oscillating
+    #    closed-loop output, with kd=0 and the measurement already filtered,
+    #    rules out operator input, derivative noise, AND raw measurement noise
+    #    -- what's left is real round-trip delay in the ROS->ZMQ->M4->CAN->
+    #    VESC->wheel->body->IMU->ZMQ->ROS path eroding phase margin. That
+    #    means MORE filtering would make it worse (filters add phase lag on
+    #    top of the delay that's already there) -- the fix is less loop gain.
+    #  - [3.5, 1.5, 0.0] (split the difference back up from 2.5): jitter 0.60,
+    #    worse than 2.5's 0.38, and the same setpoint=1.0 window that tracked
+    #    tight at kp=2.5 showed a full ~0.9 rad/s peak-to-peak swing here.
+    #    2.5 was closer to right; back to it. The earlier "soft at small
+    #    setpoints" read wasn't a deadband problem (error there already
+    #    exceeded 0.02, so deadband wasn't even engaging) -- more likely the
+    #    oscillation's absolute amplitude is roughly setpoint-independent, so
+    #    it just reads as proportionally worse against a small target. Left
+    #    yaw_deadband untouched this round rather than change something I
+    #    don't think is the actual lever.
+    #  - [2.5, 1.5, 0.0] (kp halved): bagged confirmation -- controlled.wz
+    #    jitter dropped 1.11 -> 0.38 (~3x), and averaged tracking was good
+    #    (achieved/commanded ratio 1.01 over the whole bag). But it overcut:
+    #    visible lag on ramps (~0.09 rad/s behind setpoint mid-ramp) and soft
+    #    tracking on small held setpoints (0.209 commanded, actual wandering
+    #    0.10-0.25) -- see the 3.5 entry above for why that turned out to be
+    #    the smaller problem, and why going back up to 3.5 to fix it wasn't
+    #    actually the right trade.
+    pid_vyaw: [2.5, 1.5, 0.0]
