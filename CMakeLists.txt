@@ -94,6 +94,11 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_odometry test/test_odometry.cpp)
   target_link_libraries(test_odometry robochief_ros2_control)
+
+  # Header-only PID; only needs the include path.
+  ament_add_gtest(test_velocity_controller test/test_velocity_controller.cpp)
+  target_include_directories(test_velocity_controller PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
 endif()
 
 install(TARGETS robochief_ros2_control omni_drive_controller
