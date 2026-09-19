@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<library path="crazyflie_imu_hardware">
+  <class name="robochief_ros2_control/CrazyflieImuHardware"
+         type="robochief_ros2_control::CrazyflieImuHardware"
+         base_class_type="hardware_interface::SensorInterface">
+    <description>
+      Accel + gyro from a Crazyflie/Bolt board's onboard IMU, USB-attached to
+      the Jetson. Requires scripts/crazyflie_imu_bridge.py running separately
+      (cflib is Python-only) to actually own the USB link and republish
+      samples over a loopback ZMQ socket this interface subscribes to.
+    </description>
+  </class>
+</library>

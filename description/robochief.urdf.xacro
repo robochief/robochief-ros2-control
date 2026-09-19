@@ -2,6 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="robochief">
 
   <xacro:arg name="use_mock_hardware" default="false"/>
+  <xacro:arg name="use_crazyflie_imu" default="false"/>
   <xacro:include filename="$(find robochief_ros2_control)/description/robochief.ros2_control.xacro"/>
 
   <!-- Base link: cylinder 0.33 m diameter, 0.1 m height -->
@@ -78,6 +79,7 @@
     <axis xyz="0 0 -1"/>
   </joint>
 
-  <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)"/>
+  <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)"
+                                use_crazyflie_imu="$(arg use_crazyflie_imu)"/>
 
 </robot>

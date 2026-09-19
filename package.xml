@@ -21,12 +21,18 @@
   <depend>tf2_geometry_msgs</depend>
   <depend>realtime_tools</depend>
 
+  <!-- crazyflie_imu_hardware: loopback ZMQ link to crazyflie_imu_bridge.py.
+       Fetched via CPM at build time; needs libzmq present on the system. -->
+  <depend>libzmq3-dev</depend>
+
   <exec_depend>rclpy</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>tf_transformations</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>python3-pyqt5</exec_depend>
+  <!-- crazyflie_imu_bridge.py -->
+  <exec_depend>python3-zmq</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_lint_auto</test_depend>

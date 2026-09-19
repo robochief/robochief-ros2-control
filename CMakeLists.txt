@@ -21,6 +21,18 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(realtime_tools REQUIRED)
 
+# --- crazyflie-imu: local (loopback-only) ZMQ link to the Python bridge that
+# owns the actual USB/CRTP connection (cflib has no C++ port). Scoped to the
+# crazyflie_imu_hardware target so the VESC/kinematics library stays dep-free.
+# No protobuf here -- this channel is private and single-consumer, unlike the
+# mp1-passthrough uplink which is a schema shared across repos.
+include(cmake/CPM.cmake)
+CPMAddPackage(
+  NAME robochief_zeromq_bridge_cpp_lib
+  GIT_REPOSITORY "git@gitlab.cc-asp.fraunhofer.de:robochief/robochief-zeromq-bridge-cpp-lib.git"
+  GIT_TAG 7c245a062691836a6a71b9df8a311faa5ba4945f
+  OPTIONS "BUILD_EXAMPLES OFF")
+
 add_library(robochief_ros2_control SHARED
   src/vesc_packet.cpp
   src/vesc_transport.cpp
@@ -37,6 +49,23 @@ ament_target_dependencies(robochief_ros2_control
   geometry_msgs nav_msgs tf2 tf2_ros tf2_geometry_msgs realtime_tools
 )
 pluginlib_export_plugin_description_file(hardware_interface plugins/vesc_system_hardware_plugin.xml)
+
+# Separate library: it alone pulls in the ZMQ bridge lib, kept off the
+# VESC/kinematics library above.
+add_library(crazyflie_imu_hardware SHARED
+  src/crazyflie_imu_hardware.cpp
+)
+target_include_directories(crazyflie_imu_hardware PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_include_directories(crazyflie_imu_hardware PRIVATE
+  ${robochief_zeromq_bridge_cpp_lib_SOURCE_DIR}/include)
+target_link_libraries(crazyflie_imu_hardware robochief_zeromq_bridge_cpp_lib)
+ament_target_dependencies(crazyflie_imu_hardware
+  hardware_interface pluginlib rclcpp rclcpp_lifecycle
+)
+pluginlib_export_plugin_description_file(hardware_interface plugins/crazyflie_imu_hardware_plugin.xml)
 
 add_library(omni_drive_controller SHARED
   src/omni_drive_controller.cpp
@@ -73,10 +102,20 @@ install(TARGETS robochief_ros2_control omni_drive_controller
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
 )
+# Plugin lib loaded at runtime via pluginlib; it links a private CPM target, so
+# it is installed but NOT part of the ament export set (nothing links it
+# downstream) -- same reasoning as mp1_bridge_hardware on the mp1-passthrough
+# branch.
+install(TARGETS crazyflie_imu_hardware
+  LIBRARY DESTINATION lib
+  ARCHIVE DESTINATION lib
+  RUNTIME DESTINATION bin
+)
 install(DIRECTORY include/ DESTINATION include)
 install(FILES
   plugins/vesc_system_hardware_plugin.xml
   plugins/omni_drive_controller_plugin.xml
+  plugins/crazyflie_imu_hardware_plugin.xml
   DESTINATION share/${PROJECT_NAME}/plugins
 )
 install(DIRECTORY config description launch udev DESTINATION share/${PROJECT_NAME})
@@ -85,6 +124,7 @@ install(PROGRAMS
   scripts/safety.py
   scripts/planner_controller.py
   scripts/wp_follower.py
+  scripts/crazyflie_imu_bridge.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
