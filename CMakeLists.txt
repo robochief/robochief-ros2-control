@@ -130,6 +130,7 @@ install(PROGRAMS
   scripts/planner_controller.py
   scripts/wp_follower.py
   scripts/crazyflie_imu_bridge.py
+  scripts/test_imu.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
