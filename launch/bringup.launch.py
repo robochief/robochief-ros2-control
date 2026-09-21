@@ -192,14 +192,14 @@ def generate_launch_description():
         remappings=[('/cmd_vel', cmd_vel_topic)],
         parameters=[{
             'require_enable_button': True,
-            # Verified against the actual pad (Xbox Wireless Controller on rc00)
-            # with `jstest --normal /dev/input/js0` on 2026-09-15 -- button/axis
+            # Verified against the actual pad (Xbox Wireless Controller on rc99)
+            # with `jstest --normal /dev/input/js0` on 2026-09-21 -- button/axis
             # numbering is driver- and pad-specific, so re-verify the same way if
             # this ever silently stops responding on a different controller.
-            'enable_button': 5,            # deadman
-            'enable_turbo_button': 4,      # turbo
-            'axis_linear.x': 4,            # forward/back
-            'axis_linear.y': 3,            # strafe L/R
+            'enable_button': 7,            # deadman
+            'enable_turbo_button': 6,      # turbo
+            'axis_linear.x': 3,            # forward/back
+            'axis_linear.y': 2,            # strafe L/R
             'axis_angular.yaw': 0,         # yaw
             # Directions were not specified; if any is reversed, negate that scale.
             'scale_linear.x': 4.0,
