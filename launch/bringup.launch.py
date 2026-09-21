@@ -204,10 +204,10 @@ def generate_launch_description():
             # Directions were not specified; if any is reversed, negate that scale.
             'scale_linear.x': 4.0,
             'scale_linear.y': 4.0,
-            'scale_angular.yaw': 1.0,
+            'scale_angular.yaw': 2.0,
             'scale_linear_turbo.x': 12.0,
             'scale_linear_turbo.y': 12.0,
-            'scale_angular_turbo.yaw': 2.0,
+            'scale_angular_turbo.yaw': 4.0,
         }],
     )
 
