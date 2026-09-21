@@ -1,0 +1,11 @@
+# Bitcraze Crazyflie / Crazyradio USB permissions, per
+# https://www.bitcraze.io/documentation/repository/crazyflie-lib-python/master/installation/usb_permissions/
+# Install:
+#   sudo cp 99-bitcraze.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# Crazyradio (normal operation)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="7777", MODE="0664", GROUP="plugdev"
+# Crazyradio (bootloader)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1915", ATTRS{idProduct}=="0101", MODE="0664", GROUP="plugdev"
+# Crazyflie (over USB, direct connection)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0664", GROUP="plugdev"
