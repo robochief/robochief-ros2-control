@@ -23,3 +23,22 @@ omni_drive_controller:
     base_frame_id: base_link
     twist_covariance_diagonal: [0.001, 0.001, 0.0, 0.0, 0.0, 0.01]
     pose_covariance_diagonal: [0.001, 0.001, 0.0, 0.0, 0.0, 0.01]
+
+    # Closed-loop yaw via the Crazyflie's gyro-z (needs use_crazyflie_imu:=true
+    # at launch -- the interface is claimed at configure time, see the header
+    # comment in omni_drive_controller.hpp for why this can't be a live flag).
+    # Conservative first-activation guess, NOT tuned on this loop yet: P only,
+    # I=0. mp1-passthrough's SAFETY INCIDENT (2026-09-15) came from integral
+    # windup off the gyro's steady-state bias with no deadband -- do not raise
+    # ki above 0 without also setting yaw_deadband comfortably above the
+    # measured at-rest gyro.z noise band (~+-0.02 rad/s per test_imu.py on
+    # rc99, 2026-09-21). Before trusting this while driving: activate with the
+    # robot disarmed/off the ground and confirm /joint_states stays at rest.
+    closed_loop_yaw: true
+    gyro_z_sign: 1.0
+    yaw_filter_hz: 0.0   # off -- gyro.z is already filtered at the firmware source
+    i_clamp: 5.0
+    yaw_deadband: 0.02
+    pid_vx:   [0.0, 0.0, 0.0]
+    pid_vy:   [0.0, 0.0, 0.0]
+    pid_vyaw: [1.0, 0.0, 0.0]
