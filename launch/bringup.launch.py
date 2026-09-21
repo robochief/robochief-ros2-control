@@ -31,6 +31,7 @@ def generate_launch_description():
     use_vicon         = LaunchConfiguration('use_vicon')
     crazyflie_uri       = LaunchConfiguration('crazyflie_uri')
     crazyflie_period_ms = LaunchConfiguration('crazyflie_period_ms')
+    use_joy             = LaunchConfiguration('use_joy')
 
     declare_mock = DeclareLaunchArgument(
         'use_mock_hardware',
@@ -80,6 +81,11 @@ def generate_launch_description():
         'crazyflie_period_ms',
         default_value='2',
         description='Log period in ms passed to crazyflie_imu_bridge.py',
+    )
+    declare_joy = DeclareLaunchArgument(
+        'use_joy',
+        default_value='true',
+        description='Teleop the omni base with a (BT) Xbox joystick via joy + teleop_twist_joy',
     )
 
     # Topic strings — absolute when use_namespace=false, namespaced when true.
@@ -158,6 +164,51 @@ def generate_launch_description():
         name='arena_boundary',
         output='screen',
         parameters=[arena_yaml],
+    )
+
+    # --- Manual teleop: (BT) Xbox joystick -> /cmd_vel. omni_drive_controller has
+    #     use_stamped_vel=false, so teleop_twist_joy's default geometry_msgs/Twist matches.
+    #     Hold LB (deadman) to drive; left stick = translate (x fwd / y strafe, holonomic),
+    #     right stick X = yaw, RB = turbo. Flip a sign in scale_* if an axis is reversed. ---
+    joy_node = Node(
+        package='joy',
+        executable='joy_node',
+        name='joy_node',
+        output='screen',
+        condition=IfCondition(use_joy),
+        parameters=[{
+            'device_id': 0,           # /dev/input/js0
+            'deadzone': 0.05,
+            'autorepeat_rate': 20.0,  # keep publishing so teleop does not time out
+        }],
+    )
+
+    teleop_joy_node = Node(
+        package='teleop_twist_joy',
+        executable='teleop_node',
+        name='teleop_twist_joy',
+        output='screen',
+        condition=IfCondition(use_joy),
+        remappings=[('/cmd_vel', cmd_vel_topic)],
+        parameters=[{
+            'require_enable_button': True,
+            # Verified against the actual pad (Xbox Wireless Controller on rc00)
+            # with `jstest --normal /dev/input/js0` on 2026-09-15 -- button/axis
+            # numbering is driver- and pad-specific, so re-verify the same way if
+            # this ever silently stops responding on a different controller.
+            'enable_button': 5,            # deadman
+            'enable_turbo_button': 4,      # turbo
+            'axis_linear.x': 4,            # forward/back
+            'axis_linear.y': 3,            # strafe L/R
+            'axis_angular.yaw': 0,         # yaw
+            # Directions were not specified; if any is reversed, negate that scale.
+            'scale_linear.x': 4.0,
+            'scale_linear.y': 4.0,
+            'scale_angular.yaw': 1.0,
+            'scale_linear_turbo.x': 12.0,
+            'scale_linear_turbo.y': 12.0,
+            'scale_angular_turbo.yaw': 2.0,
+        }],
     )
 
     # Bridges rc02/base_footprint (Vicon) → base_link (URDF) so the TF tree
@@ -251,6 +302,7 @@ def generate_launch_description():
         declare_vicon,
         declare_crazyflie_uri,
         declare_crazyflie_period_ms,
+        declare_joy,
         robot_state_publisher_node,
         control_node,
         crazyflie_bridge_process,
@@ -262,6 +314,8 @@ def generate_launch_description():
             )
         ),
         arena_boundary_node,
+        joy_node,
+        teleop_joy_node,
         vicon_tf_bridge_node,
         rviz_node,
         planner_node,
