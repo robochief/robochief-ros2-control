@@ -9,6 +9,19 @@ controller_manager:
     omni_drive_controller:
       type: robochief_ros2_control/OmniDriveController
 
+    # Per-wheel velocity command, bypassing the omni mixer. NOT spawned by
+    # bringup.launch.py -- it is for scripts/test_pole_pairs.py, which drives
+    # one wheel at a known rate so a handheld tachometer can be compared
+    # against the ERPM-derived feedback. Spawn it by hand for that test:
+    #   ros2 run controller_manager spawner wheel_velocity_controller
+    wheel_velocity_controller:
+      type: velocity_controllers/JointGroupVelocityController
+
+wheel_velocity_controller:
+  ros__parameters:
+    joints: [wheel_1_joint, wheel_2_joint, wheel_3_joint]
+    interface_name: velocity
+
 omni_drive_controller:
   ros__parameters:
     wheel_joint_names: [wheel_1_joint, wheel_2_joint, wheel_3_joint]

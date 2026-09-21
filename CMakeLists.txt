@@ -131,6 +131,7 @@ install(PROGRAMS
   scripts/wp_follower.py
   scripts/crazyflie_imu_bridge.py
   scripts/test_imu.py
+  scripts/test_pole_pairs.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
