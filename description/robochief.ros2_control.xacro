@@ -16,8 +16,17 @@
           <param name="can_id_w1">1</param>
           <param name="can_id_w2">2</param>
           <param name="can_id_w3">3</param>
-          <param name="pole_pairs">7</param>
-          <param name="gear_ratio">1.0</param>
+          <!-- Datasheet: 4 poles (= 2 pole pairs) and a 4.3:1 planetary
+               gearbox. ERPM is sensed on the ungeared rear shaft, so the
+               wheel turns at erpm / (pole_pairs * gear_ratio) = erpm / 8.6.
+               Verified on rc99 with a handheld tachometer (2026-09-22,
+               scripts/test_pole_pairs.py): implied product 8.48 and 8.51 at
+               120 and 240 RPM vs 8.6 from the datasheet, consistent across
+               speeds. The earlier 7 x 1.0 came from the VESC's own pole
+               detection, which disagreed with both and made every wheel turn
+               at 7/8.6 = 0.81x of what was commanded. -->
+          <param name="pole_pairs">2</param>
+          <param name="gear_ratio">4.3</param>
           <param name="use_tachometer_position">true</param>
           <param name="invert_w1">true</param>
           <param name="invert_w2">true</param>
