@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 
 namespace robochief_ros2_control {
 
@@ -19,6 +20,7 @@ static int64_t now_ns() {
 
 VescTransport::VescTransport() {
   for (auto& c : rx_counts_) c.store(0);
+  for (auto& t : last_update_ns_) t.store(0);
   last_cmd_ns_.store(0);
 }
 
@@ -106,6 +108,10 @@ uint64_t VescTransport::rx_count(size_t vesc_index) const {
   return rx_counts_[vesc_index < 3 ? vesc_index : 0].load();
 }
 
+int64_t VescTransport::last_update_ns(size_t vesc_index) const {
+  return last_update_ns_[vesc_index < 3 ? vesc_index : 0].load();
+}
+
 void VescTransport::send_bytes(const std::vector<uint8_t>& bytes) {
   std::lock_guard<std::mutex> lock(tx_mutex_);
   size_t written = 0;
@@ -150,19 +156,31 @@ void VescTransport::rx_thread_fn() {
 
   uint8_t read_buf[256];
 
-  int64_t timeout_ns  = cfg_.command_timeout.count() * 1000000LL;
+  int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
   // One GET_VALUES reply times out if not received within 5 ms.
   constexpr int64_t kTelemTimeoutNs = 5000000LL;
-  // Minimum gap between completing one full round-robin cycle and starting next.
-  int64_t cycle_period_ns = cfg_.telemetry_period.count() * 1000000LL;
+  // Requests in flight at once. The single UART is the real bottleneck (one
+  // GET_VALUES reply is ~59 bytes, ~5.1 ms to receive at 115200 baud) --
+  // keeping only 1 request "ahead" is enough to keep that RX pipe saturated
+  // (a ~0.6 ms request TX finishes long before the prior ~5.1 ms reply RX
+  // does), so this replaces the old wait-for-reply-then-send-next sequencing
+  // with continuous round-robin streaming. Net effect: each wheel's telemetry
+  // now refreshes roughly every ~3 x reply-RX-time (~15 ms, ~65 Hz) instead of
+  // every ~3 x full-round-trip (~20-24 ms, ~45 Hz) -- still short of the
+  // 100 Hz control/cmd rate, which this single serial link's byte budget
+  // cannot reach without a higher baud rate or a lighter-than-GET_VALUES
+  // query; this closes the gap as far as pipelining alone can.
+  constexpr size_t kMaxInFlight = 2;
 
-  // Sequential telemetry state: send one request, wait for reply, advance.
-  // VESC firmware strips FORWARD_CAN from replies so we cannot identify the
-  // sender from the payload — strict sequencing is the only safe attribution.
-  size_t  telem_idx     = 0;
-  bool    telem_waiting = false;
-  int64_t telem_sent_ns = 0;
-  int64_t next_cycle_ns = now_ns();
+  // Replies carry no sender ID (VESC firmware strips FORWARD_CAN before
+  // replying), so attribution relies on the master VESC answering
+  // CAN-forwarded requests in the order it received them. pending_ is that
+  // assumption made explicit: front() is always the oldest still-unanswered
+  // request, and the next GET_VALUES payload to parse is assumed to be its
+  // reply. Unverified beyond firmware inspection -- if a future VESC firmware
+  // reorders forwarded replies, attribution silently corrupts.
+  std::deque<PendingRequest> pending;
+  size_t next_wheel = 0;
 
   while (running_.load()) {
     // Read available bytes
@@ -176,15 +194,16 @@ void VescTransport::rx_thread_fn() {
     for (auto& payload : payloads) {
       if (payload.empty()) continue;
       vesc::Values vals;
-      if (vesc::parse_get_values(payload, vals) && telem_waiting) {
+      if (vesc::parse_get_values(payload, vals) && !pending.empty()) {
+        size_t wheel = pending.front().wheel;
+        pending.pop_front();
+        int64_t rx_ns = now_ns();
         {
           std::lock_guard<std::mutex> lock(values_mutex_);
-          cached_values_[telem_idx] = vals;
+          cached_values_[wheel] = vals;
         }
-        rx_counts_[telem_idx].fetch_add(1);
-        telem_waiting = false;
-        telem_idx = (telem_idx + 1) % 3;
-        if (telem_idx == 0) next_cycle_ns = now_ns() + cycle_period_ns;
+        rx_counts_[wheel].fetch_add(1);
+        last_update_ns_[wheel].store(rx_ns);
       }
     }
 
@@ -198,18 +217,18 @@ void VescTransport::rx_thread_fn() {
       last_cmd_ns_.store(now);
     }
 
-    // Telemetry: fire next request only when not waiting for a reply
-    if (!telem_waiting && now >= next_cycle_ns) {
-      request_telemetry(telem_idx);
-      telem_sent_ns = now;
-      telem_waiting = true;
+    // Drop the oldest in-flight request if its reply never showed -- a dead
+    // or slow VESC must not stall the round-robin for the other two.
+    if (!pending.empty() && (now - pending.front().sent_ns) > kTelemTimeoutNs) {
+      pending.pop_front();
     }
 
-    // Advance on timeout so a dead VESC doesn't stall the other two
-    if (telem_waiting && (now - telem_sent_ns) > kTelemTimeoutNs) {
-      telem_waiting = false;
-      telem_idx = (telem_idx + 1) % 3;
-      if (telem_idx == 0) next_cycle_ns = now_ns() + cycle_period_ns;
+    // Keep the pipe full: top up to kMaxInFlight rather than waiting for the
+    // last reply before sending the next request.
+    while (pending.size() < kMaxInFlight) {
+      request_telemetry(next_wheel);
+      pending.push_back({next_wheel, now});
+      next_wheel = (next_wheel + 1) % 3;
     }
   }
 }
