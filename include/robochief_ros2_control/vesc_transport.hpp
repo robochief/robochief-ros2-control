@@ -17,7 +17,6 @@ public:
     std::string device = "/dev/vesc0";
     uint32_t baud = 115200;
     std::array<uint8_t, 3> can_ids{1, 2, 3};
-    std::chrono::milliseconds telemetry_period{10};
     std::chrono::milliseconds command_timeout{200};
   };
 
@@ -37,7 +36,24 @@ public:
   /// Monotonic frame counter per VESC (detects stalled telemetry).
   uint64_t rx_count(size_t vesc_index) const;
 
+  /// CLOCK_MONOTONIC timestamp (ns) of the last telemetry update for vesc_index.
+  /// Lets a caller (odometry, slip estimation, ...) tell how stale a cached
+  /// reading is instead of assuming it's as fresh as the control tick that read it.
+  int64_t last_update_ns(size_t vesc_index) const;
+
 private:
+  // One GET_VALUES request in flight, and which wheel it belongs to. Replies
+  // carry no sender ID (the VESC firmware strips FORWARD_CAN before replying),
+  // so attribution only works because requests are answered in the order they
+  // were sent -- this assumes the master VESC relays CAN-forwarded replies to
+  // UART strictly FIFO. True on the firmware this was checked against; if a
+  // future firmware ever reorders forwarded replies, attribution silently
+  // corrupts (wheel N's voltage/velocity gets attributed to wheel M).
+  struct PendingRequest {
+    size_t wheel;
+    int64_t sent_ns;
+  };
+
   void rx_thread_fn();
   void send_bytes(const std::vector<uint8_t>& bytes);
   void request_telemetry(size_t vesc_index);
@@ -53,6 +69,7 @@ private:
 
   std::array<vesc::Values, 3> cached_values_{};
   std::array<std::atomic<uint64_t>, 3> rx_counts_{};
+  std::array<std::atomic<int64_t>, 3> last_update_ns_{};
 
   // last_cmd_time_ uses a trick: store as nanoseconds since epoch in an atomic int64
   std::atomic<int64_t> last_cmd_ns_{0};
