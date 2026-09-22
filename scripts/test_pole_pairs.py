@@ -100,9 +100,15 @@ def main():
     ap.add_argument('--rpm', default='60,120,240',
                     help='comma-separated commanded wheel RPMs')
     ap.add_argument('--topic', default='/wheel_velocity_controller/commands')
-    ap.add_argument('--pole-pairs', type=float, default=7.0,
-                    help='pole_pairs currently configured (for the implied calc)')
-    ap.add_argument('--gear-ratio', type=float, default=1.0)
+    # These MUST match what the running hardware is configured with, because
+    # the implied factor is computed relative to them. They are not read from
+    # the hardware component -- ros2_control hardware params are not exposed
+    # as node parameters -- so they are duplicated here and must be kept in
+    # step with description/robochief.ros2_control.xacro.
+    ap.add_argument('--pole-pairs', type=float, default=2.0,
+                    help='pole_pairs the hardware is configured with '
+                         '(must match the xacro, else the verdict is garbage)')
+    ap.add_argument('--gear-ratio', type=float, default=4.3)
     ap.add_argument('--settle', type=float, default=3.0)
     ap.add_argument('--sample', type=float, default=2.0)
     ap.add_argument('--csv', default=None)
@@ -114,7 +120,10 @@ def main():
 
     print(__doc__.split('WHY A PHYSICAL')[0])
     print(f"wheel {args.wheel} ({joint}), commanded RPMs: {rpms}")
-    print(f"configured pole_pairs x gear_ratio = {pg_cfg:g}")
+    print(f"ASSUMING the hardware runs pole_pairs x gear_ratio = {pg_cfg:g} "
+          f"({args.pole_pairs:g} x {args.gear_ratio:g})")
+    print("  ^ if that does not match description/robochief.ros2_control.xacro,")
+    print("    pass --pole-pairs/--gear-ratio: every verdict below is relative to it.")
     if input("\nAre the wheels OFF THE GROUND and clear? [yes/N] ").strip().lower() \
             not in ('yes', 'y'):
         print("aborted")
