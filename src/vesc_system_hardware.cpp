@@ -115,6 +115,8 @@ std::vector<hardware_interface::StateInterface> VescSystemHardware::export_state
     interfaces.emplace_back(info_.joints[i].name,
                             hardware_interface::HW_IF_VELOCITY, &hw_velocities_[i]);
   }
+  interfaces.emplace_back("battery", "voltage", &hw_battery_voltage_);
+  interfaces.emplace_back("battery", "current", &hw_battery_current_);
   return interfaces;
 }
 
@@ -130,6 +132,7 @@ VescSystemHardware::export_command_interfaces() {
 
 hardware_interface::return_type VescSystemHardware::read(
   const rclcpp::Time& /*time*/, const rclcpp::Duration& period) {
+  double battery_current = 0.0;
   for (size_t i = 0; i < 3; ++i) {
     vesc::Values v = transport_->latest(i);
     double vel = erpm_to_rads(v.erpm);
@@ -145,7 +148,11 @@ hardware_interface::return_type VescSystemHardware::read(
     } else {
       hw_positions_[i] += vel * period.seconds();
     }
+
+    if (i == 0) hw_battery_voltage_ = v.v_in;
+    battery_current += v.current_motor;
   }
+  hw_battery_current_ = battery_current;
   return hardware_interface::return_type::OK;
 }
 

@@ -158,6 +158,13 @@ def generate_launch_description():
         output='screen',
     )
 
+    battery_state_broadcaster_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['battery_state_broadcaster', '--controller-manager', '/controller_manager'],
+        output='screen',
+    )
+
     arena_boundary_node = Node(
         package='robochief_ros2_control',
         executable='safety.py',
@@ -310,7 +317,7 @@ def generate_launch_description():
         RegisterEventHandler(
             event_handler=OnProcessExit(
                 target_action=joint_state_broadcaster_spawner,
-                on_exit=[omni_drive_controller_spawner],
+                on_exit=[omni_drive_controller_spawner, battery_state_broadcaster_spawner],
             )
         ),
         arena_boundary_node,

@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<library path="battery_state_broadcaster">
+  <class name="robochief_ros2_control/BatteryStateBroadcaster"
+         type="robochief_ros2_control::BatteryStateBroadcaster"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Publishes VESC bus voltage/current as sensor_msgs/BatteryState</description>
+  </class>
+</library>

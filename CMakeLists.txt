@@ -20,6 +20,7 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(realtime_tools REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
 # --- crazyflie-imu: local (loopback-only) ZMQ link to the Python bridge that
 # owns the actual USB/CRTP connection (cflib has no C++ port). Scoped to the
@@ -81,6 +82,18 @@ ament_target_dependencies(omni_drive_controller
 )
 pluginlib_export_plugin_description_file(controller_interface plugins/omni_drive_controller_plugin.xml)
 
+add_library(battery_state_broadcaster SHARED
+  src/battery_state_broadcaster.cpp
+)
+target_include_directories(battery_state_broadcaster PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+ament_target_dependencies(battery_state_broadcaster
+  controller_interface pluginlib rclcpp rclcpp_lifecycle realtime_tools sensor_msgs
+)
+pluginlib_export_plugin_description_file(controller_interface plugins/battery_state_broadcaster_plugin.xml)
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_lint_auto REQUIRED)
@@ -101,7 +114,7 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
 endif()
 
-install(TARGETS robochief_ros2_control omni_drive_controller
+install(TARGETS robochief_ros2_control omni_drive_controller battery_state_broadcaster
   EXPORT export_robochief_ros2_control
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
@@ -121,6 +134,7 @@ install(FILES
   plugins/vesc_system_hardware_plugin.xml
   plugins/omni_drive_controller_plugin.xml
   plugins/crazyflie_imu_hardware_plugin.xml
+  plugins/battery_state_broadcaster_plugin.xml
   DESTINATION share/${PROJECT_NAME}/plugins
 )
 install(DIRECTORY config description launch udev DESTINATION share/${PROJECT_NAME})
@@ -136,6 +150,6 @@ install(PROGRAMS
 )
 
 ament_export_include_directories(include)
-ament_export_libraries(robochief_ros2_control omni_drive_controller)
+ament_export_libraries(robochief_ros2_control omni_drive_controller battery_state_broadcaster)
 ament_export_targets(export_robochief_ros2_control)
 ament_package()
