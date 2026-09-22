@@ -49,6 +49,10 @@
         <state_interface name="position"/>
         <state_interface name="velocity"/>
       </joint>
+      <gpio name="battery">
+        <state_interface name="voltage"/>
+        <state_interface name="current"/>
+      </gpio>
     </ros2_control>
 
     <!-- Separate ros2_control block: a sensor-only hardware component, combined

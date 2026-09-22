@@ -20,6 +20,7 @@
   <depend>tf2_ros</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>realtime_tools</depend>
+  <depend>sensor_msgs</depend>
 
   <!-- crazyflie_imu_hardware: loopback ZMQ link to crazyflie_imu_bridge.py.
        Fetched via CPM at build time; needs libzmq present on the system. -->

@@ -9,6 +9,9 @@ controller_manager:
     omni_drive_controller:
       type: robochief_ros2_control/OmniDriveController
 
+    battery_state_broadcaster:
+      type: robochief_ros2_control/BatteryStateBroadcaster
+
     # Per-wheel velocity command, bypassing the omni mixer. NOT spawned by
     # bringup.launch.py -- it is for scripts/test_pole_pairs.py, which drives
     # one wheel at a known rate so a handheld tachometer can be compared
@@ -21,6 +24,10 @@ wheel_velocity_controller:
   ros__parameters:
     joints: [wheel_1_joint, wheel_2_joint, wheel_3_joint]
     interface_name: velocity
+
+battery_state_broadcaster:
+  ros__parameters:
+    interface_name: battery
 
 omni_drive_controller:
   ros__parameters:
