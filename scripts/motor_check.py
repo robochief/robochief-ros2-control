@@ -205,10 +205,13 @@ def _open_serial(device: str, baud: int):
     attrs = termios.tcgetattr(fd)
     tty.setraw(fd)
     attrs = termios.tcgetattr(fd)
-    # Set baud rate
-    baud_map = {9600: termios.B9600, 115200: termios.B115200, 230400: termios.B230400,
-                1000000: termios.B1000000}
-    b = baud_map.get(baud, termios.B115200)
+    # Set baud rate. Meaningless if this is actually a USB CDC-ACM virtual
+    # port (check `udevadm info -a -n <device> | grep idVendor`) rather than
+    # a real UART -- most MCU CDC-ACM firmware ignores SET_LINE_CODING for
+    # throughput purposes. Still harmless to set either way.
+    b = getattr(termios, f"B{baud}", None)
+    if b is None:
+        raise ValueError(f"Unsupported baud rate {baud} (no termios.B{baud} on this system)")
     attrs[4] = b   # ispeed
     attrs[5] = b   # ospeed
     attrs[6][termios.VMIN]  = 0
