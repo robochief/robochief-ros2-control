@@ -8,9 +8,20 @@ client (Python-only, no C++ port), so this process owns the actual USB link
 and republishes samples over a loopback-only ZMQ PUB socket that
 CrazyflieImuHardware (C++, inside the ros2_control node) subscribes to. This
 never touches the network -- it's a private, single-consumer, same-machine
-channel, which is also why the wire format is 6 raw little-endian doubles
-(ax,ay,az,gx,gy,gz in m/s^2, rad/s) rather than protobuf: there's no second
-consumer or cross-repo schema to justify one.
+channel, which is also why the wire format is 7 raw little-endian doubles
+(ax,ay,az,gx,gy,gz in m/s^2, rad/s, then a CLOCK_MONOTONIC stamp in seconds)
+rather than protobuf: there's no second consumer or cross-repo schema to
+justify one.
+
+The stamp is this process's own receipt time (time.monotonic(), same clock
+domain as clock_gettime(CLOCK_MONOTONIC) on the C++ side -- both processes
+run on the same host, so the two are directly comparable), not the
+Crazyflie's onboard log timestamp (a free-running ms counter in the packet
+header, cflib's `on_data(timestamp, ...)` arg): that clock isn't
+synchronized to the host's, so it can't be compared against VESC telemetry
+timestamps or anything else off-board. Needed so slip estimation can line up
+an IMU sample against a wheel-odometry sample by when they were actually
+true, not by when ros2_control's read() happened to observe each.
 
 Logs gyro.{x,y,z} [deg/s] and acc.{x,y,z} [Gs] -- see stabilizer.c -- and
 converts to SI (rad/s, m/s^2) before publishing, so nothing downstream has to
@@ -27,6 +38,7 @@ log.c:427) has always been accepted by the firmware and gets us below that.
 """
 import struct
 import sys
+import time
 
 import cflib.crtp
 import zmq
@@ -47,13 +59,14 @@ _pub = None
 
 
 def on_data(_ts, data, _logconf):
+    stamp = time.monotonic()
     ax = data['acc.x'] * G_TO_MPS2
     ay = data['acc.y'] * G_TO_MPS2
     az = data['acc.z'] * G_TO_MPS2
     gx = data['gyro.x'] * DEG_TO_RAD
     gy = data['gyro.y'] * DEG_TO_RAD
     gz = data['gyro.z'] * DEG_TO_RAD
-    _pub.send(struct.pack('<6d', ax, ay, az, gx, gy, gz))
+    _pub.send(struct.pack('<7d', ax, ay, az, gx, gy, gz, stamp))
 
 
 def _ctrl(cf, *payload):
@@ -89,7 +102,6 @@ def main():
     with SyncCrazyflie(URI) as scf:
         scf.cf.log.add_config(lg)
         lg.start()
-        import time
         time.sleep(0.3)
         lg.stop()
         time.sleep(0.2)

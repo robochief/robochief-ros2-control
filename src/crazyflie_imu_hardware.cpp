@@ -48,12 +48,12 @@ hardware_interface::CallbackReturn CrazyflieImuHardware::on_configure(
 }
 
 void CrazyflieImuHardware::on_sample(const std::string& raw) {
-  if (raw.size() != sizeof(double) * 6) {
-    RCLCPP_WARN(logger_, "crazyflie-imu: got %zu bytes, expected 48 (6 doubles) -- "
+  if (raw.size() != sizeof(double) * 7) {
+    RCLCPP_WARN(logger_, "crazyflie-imu: got %zu bytes, expected 56 (7 doubles) -- "
                "bridge script version mismatch?", raw.size());
     return;
   }
-  std::array<double, 6> sample;
+  std::array<double, 7> sample;
   std::memcpy(sample.data(), raw.data(), raw.size());
   std::lock_guard<std::mutex> lk(sample_mtx_);
   latest_sample_ = sample;
@@ -69,6 +69,7 @@ CrazyflieImuHardware::export_state_interfaces() {
   s.emplace_back("imu", "angular_velocity.x", &imu_gyro_[0]);
   s.emplace_back("imu", "angular_velocity.y", &imu_gyro_[1]);
   s.emplace_back("imu", "angular_velocity.z", &imu_gyro_[2]);
+  s.emplace_back("imu", "stamp", &imu_stamp_);
   return s;
 }
 
@@ -82,6 +83,7 @@ hardware_interface::return_type CrazyflieImuHardware::read(
     imu_gyro_[0]  = latest_sample_[3];
     imu_gyro_[1]  = latest_sample_[4];
     imu_gyro_[2]  = latest_sample_[5];
+    imu_stamp_    = latest_sample_[6];
   }
   return hardware_interface::return_type::OK;
 }

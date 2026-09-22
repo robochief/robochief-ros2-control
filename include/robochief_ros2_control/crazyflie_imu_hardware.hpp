@@ -20,10 +20,19 @@ namespace robochief_ros2_control {
 /// never leaves the Jetson, unlike the mp1-passthrough IMU path, which
 /// crosses the A7 bridge and a real network hop.
 ///
-/// Wire format is 6 little-endian doubles [ax,ay,az,gx,gy,gz] (m/s^2, rad/s),
-/// no protobuf: this is a private, single-consumer local channel, not a
-/// schema shared across repos, so a fixed struct is the honest minimum
-/// rather than dragging in machinery nothing else needs.
+/// Wire format is 7 little-endian doubles [ax,ay,az,gx,gy,gz,stamp] (m/s^2,
+/// rad/s, then a CLOCK_MONOTONIC receipt timestamp in seconds from the
+/// bridge process), no protobuf: this is a private, single-consumer local
+/// channel, not a schema shared across repos, so a fixed struct is the
+/// honest minimum rather than dragging in machinery nothing else needs.
+///
+/// The stamp is exported as "imu/stamp" alongside the usual fields so a
+/// consumer (e.g. slip estimation, comparing this against wheel odometry)
+/// can tell how stale a sample is instead of assuming it's as fresh as the
+/// control tick that read it. It shares a clock domain with VescTransport's
+/// last_update_ns() (both CLOCK_MONOTONIC, same host) but not its units --
+/// this is seconds (double, ros2_control state interfaces are all doubles),
+/// that one is nanoseconds (int64).
 ///
 /// Exports the same "imu/<field>" state interface names
 /// Mp1BridgeSystemHardware uses, so OmniDriveController's closed-loop-yaw
@@ -53,11 +62,12 @@ private:
   std::unique_ptr<robochief_zeromq_bridge_cpp_lib::Subscriber> sub_;
 
   std::mutex sample_mtx_;
-  std::array<double, 6> latest_sample_{0, 0, 0, 0, 0, 0};  // ax,ay,az,gx,gy,gz
+  std::array<double, 7> latest_sample_{};  // ax,ay,az,gx,gy,gz,stamp
   bool have_sample_{false};
 
   std::array<double, 3> imu_accel_{};
   std::array<double, 3> imu_gyro_{};
+  double imu_stamp_{0.0};
 
   rclcpp::Logger logger_{rclcpp::get_logger("CrazyflieImuHardware")};
 };
