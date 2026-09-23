@@ -159,17 +159,33 @@ void VescTransport::rx_thread_fn() {
   int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
   // One GET_VALUES reply times out if not received within 5 ms.
   constexpr int64_t kTelemTimeoutNs = 5000000LL;
-  // Requests in flight at once. The single UART is the real bottleneck (one
-  // GET_VALUES reply is ~59 bytes, ~5.1 ms to receive at 115200 baud) --
-  // keeping only 1 request "ahead" is enough to keep that RX pipe saturated
-  // (a ~0.6 ms request TX finishes long before the prior ~5.1 ms reply RX
-  // does), so this replaces the old wait-for-reply-then-send-next sequencing
-  // with continuous round-robin streaming. Net effect: each wheel's telemetry
-  // now refreshes roughly every ~3 x reply-RX-time (~15 ms, ~65 Hz) instead of
-  // every ~3 x full-round-trip (~20-24 ms, ~45 Hz) -- still short of the
-  // 100 Hz control/cmd rate, which this single serial link's byte budget
-  // cannot reach without a higher baud rate or a lighter-than-GET_VALUES
-  // query; this closes the gap as far as pipelining alone can.
+  // Requests in flight at once.
+  //
+  // Measured on rc99, 2026-09-23 (scripts/telemetry_rate_test.py), not
+  // modeled from the configured baud rate -- /dev/vesc0 is a USB CDC-ACM
+  // virtual port, not a real UART, and 115200 vs. 921600 measured IDENTICAL
+  // (~0.5 ms round trip for the USB-direct wheel either way). The real
+  // per-wheel cost is the VESC's own CAN-forwarding latency, not USB
+  // bandwidth: USB-direct alone round-trips in ~0.5 ms (~2000 Hz), a
+  // CAN-forwarded wheel alone in ~2.6-2.8 ms (~370 Hz) once its own CAN path
+  // is idle-started. Round-robinning all 3 wheels costs ~6.1 ms/cycle
+  // (~0.5 + 2.7 + 2.8 ms, matches the isolated numbers), giving ~165 Hz per
+  // wheel -- already comfortably above the 100 Hz control/cmd rate, and this
+  // held equally at kMaxInFlight=1 (the old strict wait-for-reply design) and
+  // kMaxInFlight=2: pipelining measured NO improvement, because the
+  // bottleneck was never our own request scheduling or USB RX bandwidth --
+  // it's serialized inside the VESC's own CAN-forwarding, which we can't
+  // shorten from this side. Kept at 2 as harmless headroom, not a proven fix;
+  // revisit whether the added FIFO-attribution complexity is worth it.
+  //
+  // Separately observed and reproduced: hammering the USB-direct wheel alone
+  // at its ~2000 Hz ceiling leaves the OTHER two wheels' CAN-forwarded
+  // telemetry completely dead (0 replies) for as long as that continues, and
+  // for a further ~1 s afterward -- some kind of starvation/backlog in the
+  // master VESC's own CAN-forwarding path when saturated with USB traffic,
+  // mechanism unconfirmed. The round-robin request pattern below never
+  // isolates one wheel like that, so it doesn't hit this in practice, but a
+  // future change that polls wheel 0 much harder than the others could.
   constexpr size_t kMaxInFlight = 2;
 
   // Replies carry no sender ID (VESC firmware strips FORWARD_CAN before
