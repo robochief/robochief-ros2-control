@@ -1,6 +1,26 @@
 controller_manager:
   ros__parameters:
-    update_rate: 100
+    # 200 Hz halves the command's worst-case wait for the next tick (10 ms ->
+    # 5 ms), which is the only part of the ~22 ms command-to-sense round trip
+    # measured on 2026-09-25 that this rate controls; the rest is VESC ->
+    # torque -> physical acceleration.
+    #
+    # Ceilings, in the order they bite:
+    #  - IMU bridge samples at 500 Hz, so above that ticks re-serve a sample.
+    #  - VESC telemetry round-robins all 3 wheels in ~6.1 ms (~165 Hz/wheel),
+    #    so above ~165 Hz the wheel velocity/position states repeat between
+    #    ticks. Tolerable here because the yaw loop closes on the IMU, not the
+    #    wheels, but odometry gets steppy.
+    #  - write() is blocking and holds tx_mutex_, shared with the telemetry
+    #    RX thread; less forgiving as the period shrinks.
+    #  - wheels 2/3 are CAN-forwarded, so each tick adds 2 frames to a bus
+    #    already carrying telemetry. See the saturation/starvation note in
+    #    vesc_transport.cpp -- watch for dead telemetry as the symptom.
+    #
+    # thread_priority only takes effect if the user can actually get FIFO
+    # scheduling; without an rtprio limit the controller_manager logs
+    # "Could not enable FIFO RT scheduling policy" and runs on CFS.
+    update_rate: 200
     thread_priority: 50
 
     joint_state_broadcaster:
