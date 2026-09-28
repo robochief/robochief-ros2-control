@@ -82,7 +82,7 @@ private:
   // mp1-passthrough branch for that half once this closes the loop.
   //
   // Dynamic reconfigure: gyro_z_sign, yaw_filter_hz, i_clamp, yaw_deadband,
-  // pid_vx/vy/vyaw are live-settable via `ros2 param set` while active -- see
+  // imu_timeout, pid_vx/vy/vyaw are live-settable via `ros2 param set` while active -- see
   // on_set_parameters. closed_loop_yaw itself is NOT live: whether the IMU
   // state interface got claimed at all was decided once, at configure time,
   // by state_interface_configuration(); a live flip to true when it wasn't
@@ -91,7 +91,11 @@ private:
   // inactive -> active) to actually change it.
   VelocityController velocity_controller_;
   bool closed_loop_yaw_{false};
-  bool imu_gyro_z_bound_{false};   // set in on_activate if the interface is present
+  bool imu_gyro_z_bound_{false};   // set in on_activate if both IMU interfaces are present
+  int imu_gyro_idx_{-1};           // positions in state_interfaces_, found by name
+  int imu_stamp_idx_{-1};
+  // Previous tick's freshness verdict (RT thread only); changes are logged.
+  bool imu_fresh_{true};
   double gyro_z_sign_{1.0};        // flip if the IMU yaw sign is inverted
   // Smooths the gyro-z reading before it becomes the yaw PID's measurement --
   // cuts sensor noise / mechanical micro-vibration a raw derivative would
@@ -104,6 +108,10 @@ private:
   std::mutex tunable_mutex_;
   double i_clamp_{0.0};
   double yaw_deadband_{0.0};
+  // Max age of an IMU sample (by imu/stamp) the yaw loop will act on; older
+  // and the loop drops to feedforward until fresh samples return. 10 ms is
+  // ~3x the worst age measured on a healthy 500 Hz stream.
+  double imu_timeout_{0.01};
   std::vector<double> pid_vx_gains_{0.0, 0.0, 0.0};
   std::vector<double> pid_vy_gains_{0.0, 0.0, 0.0};
   std::vector<double> pid_vyaw_gains_{0.0, 0.0, 0.0};

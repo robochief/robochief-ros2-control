@@ -1,5 +1,6 @@
 #include "robochief_ros2_control/omni_drive_controller.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <string>
 
@@ -32,6 +33,9 @@ OmniDriveController::state_interface_configuration() const {
   // working unchanged.
   if (closed_loop_yaw_) {
     config.names.push_back("imu/angular_velocity.z");
+    // Receipt time of that sample (CLOCK_MONOTONIC s), so update() can refuse
+    // to close the loop on a sample that is not fresh -- see imu_timeout.
+    config.names.push_back("imu/stamp");
   }
   return config;
 }
@@ -60,6 +64,7 @@ controller_interface::CallbackReturn OmniDriveController::on_init() {
   auto_declare<double>("yaw_filter_hz", 0.0);
   auto_declare<double>("i_clamp", 5.0);
   auto_declare<double>("yaw_deadband", 0.05);
+  auto_declare<double>("imu_timeout", 0.01);
   auto_declare<std::vector<double>>("pid_vx",   std::vector<double>{0.0, 0.0, 0.0});
   auto_declare<std::vector<double>>("pid_vy",   std::vector<double>{0.0, 0.0, 0.0});
   auto_declare<std::vector<double>>("pid_vyaw", std::vector<double>{0.0, 0.0, 0.0});
@@ -118,6 +123,7 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
     yaw_measurement_filter_.set_cutoff(node->get_parameter("yaw_filter_hz").as_double());
     i_clamp_        = node->get_parameter("i_clamp").as_double();
     yaw_deadband_   = node->get_parameter("yaw_deadband").as_double();
+    imu_timeout_    = node->get_parameter("imu_timeout").as_double();
     pid_vx_gains_   = node->get_parameter("pid_vx").as_double_array();
     pid_vy_gains_   = node->get_parameter("pid_vy").as_double_array();
     pid_vyaw_gains_ = node->get_parameter("pid_vyaw").as_double_array();
@@ -230,6 +236,7 @@ rcl_interfaces::msg::SetParametersResult OmniDriveController::on_set_parameters(
     else if (name == "yaw_filter_hz") yaw_measurement_filter_.set_cutoff(p.as_double());
     else if (name == "i_clamp") i_clamp_ = p.as_double();
     else if (name == "yaw_deadband") yaw_deadband_ = p.as_double();
+    else if (name == "imu_timeout") imu_timeout_ = p.as_double();
     else if (name == "pid_vx") pid_vx_gains_ = p.as_double_array();
     else if (name == "pid_vy") pid_vy_gains_ = p.as_double_array();
     else if (name == "pid_vyaw") pid_vyaw_gains_ = p.as_double_array();
@@ -248,12 +255,20 @@ controller_interface::CallbackReturn OmniDriveController::on_activate(
 
   velocity_controller_.reset();
   yaw_measurement_filter_.reset();
-  // The IMU interface (if requested) is appended after the 3 wheel velocities.
-  imu_gyro_z_bound_ = closed_loop_yaw_ && (state_interfaces_.size() > wheel_joint_names_.size());
+  // Find the IMU interfaces by name rather than by position, so adding one can
+  // never silently shift which value is read as the gyro.
+  imu_gyro_idx_ = imu_stamp_idx_ = -1;
+  for (size_t k = 0; k < state_interfaces_.size(); ++k) {
+    const std::string n = state_interfaces_[k].get_name();
+    if (n == "imu/angular_velocity.z") imu_gyro_idx_ = static_cast<int>(k);
+    else if (n == "imu/stamp") imu_stamp_idx_ = static_cast<int>(k);
+  }
+  imu_gyro_z_bound_ = closed_loop_yaw_ && imu_gyro_idx_ >= 0 && imu_stamp_idx_ >= 0;
+  imu_fresh_ = true;  // so the first stale tick is reported, including "no sample yet"
   if (closed_loop_yaw_ && !imu_gyro_z_bound_) {
     RCLCPP_WARN(get_node()->get_logger(),
-                "closed_loop_yaw is on but imu/angular_velocity.z is not available; "
-                "falling back to open-loop yaw");
+                "closed_loop_yaw is on but imu/angular_velocity.z or imu/stamp is not "
+                "available; falling back to open-loop yaw");
   }
   return controller_interface::CallbackReturn::SUCCESS;
 }
@@ -289,31 +304,72 @@ controller_interface::return_type OmniDriveController::update(
   //     translation axes carry no spurious error term. No feedforward term
   //     here yet (deferred -- see the header comment).
   Twist2D controlled = body_cmd;
-  double debug_raw_gyro_z = 0.0, debug_filtered_gyro_z = 0.0;
+  double debug_raw_gyro_z = 0.0, debug_filtered_gyro_z = 0.0, debug_imu_age = -1.0;
   if (closed_loop_yaw_ && imu_gyro_z_bound_) {
     // Brief lock: a live `ros2 param set` (on_set_parameters) can update
     // gyro_z_sign_/velocity_controller_/yaw_measurement_filter_ concurrently
     // from a non-RT executor thread. Held only for this block, not the whole
     // update() cycle.
     std::lock_guard<std::mutex> lock(tunable_mutex_);
-    const double raw_gyro_z = gyro_z_sign_ * state_interfaces_.back().get_value();
-    const double gyro_z = yaw_measurement_filter_.step(raw_gyro_z, dt_cmd);
-    Twist2D measured{body_cmd.vx, body_cmd.vy, gyro_z};
-    controlled = velocity_controller_.step(body_cmd, measured, dt_cmd);
-    debug_raw_gyro_z = raw_gyro_z;
-    debug_filtered_gyro_z = gyro_z;
+
+    // Staleness. imu/stamp is the bridge's receipt time on CLOCK_MONOTONIC,
+    // the same clock steady_clock reads here (same host), so the difference
+    // is the sample's real age. A healthy 500 Hz stream is never more than a
+    // few ms old; if the bridge dies or the Crazyflie is unplugged, the last
+    // value (or 0) would otherwise sit in the interface forever and the loop
+    // would keep correcting against it. Stale -> feedforward only.
+    const double stamp = state_interfaces_[imu_stamp_idx_].get_value();
+    const double now_mono = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const double age = now_mono - stamp;
+    const bool fresh = stamp > 0.0 && age > -0.001 && age <= imu_timeout_;
+    debug_imu_age = stamp > 0.0 ? age : -1.0;
+
+    if (fresh != imu_fresh_) {
+      // Logged only on transitions, so the RT thread is not spammed.
+      if (!fresh) {
+        // Drop PID history: an integral built before the gap is not a safe
+        // starting point after it.
+        velocity_controller_.reset();
+        yaw_measurement_filter_.reset();
+        if (stamp > 0.0) {
+          RCLCPP_WARN(get_node()->get_logger(),
+                      "IMU sample is %.1f ms old (limit %.1f ms): closed-loop yaw "
+                      "suspended, running feedforward only", age * 1e3, imu_timeout_ * 1e3);
+        } else {
+          RCLCPP_WARN(get_node()->get_logger(),
+                      "no IMU sample received yet: closed-loop yaw suspended, running "
+                      "feedforward only");
+        }
+      } else {
+        RCLCPP_INFO(get_node()->get_logger(),
+                    "IMU fresh again (%.1f ms old): closed-loop yaw resumed", age * 1e3);
+      }
+      imu_fresh_ = fresh;
+    }
+
+    if (fresh) {
+      const double raw_gyro_z = gyro_z_sign_ * state_interfaces_[imu_gyro_idx_].get_value();
+      const double gyro_z = yaw_measurement_filter_.step(raw_gyro_z, dt_cmd);
+      Twist2D measured{body_cmd.vx, body_cmd.vy, gyro_z};
+      controlled = velocity_controller_.step(body_cmd, measured, dt_cmd);
+      debug_raw_gyro_z = raw_gyro_z;
+      debug_filtered_gyro_z = gyro_z;
+    }
   }
 
   // Debug publish: fields repurposed to carry three signals at full update
   // rate in one message -- linear.x = raw gyro-z, linear.y = filtered gyro-z
-  // (both 0 unless closed_loop_yaw is on and bound), angular.z = controlled.wz
-  // (the PID's output). Compare against /joint_states (post-mixer, "wheel
+  // (both 0 unless closed_loop_yaw is on, bound and fresh), angular.z =
+  // controlled.wz (the PID's output), angular.y = IMU sample age in s (-1 when
+  // no sample / not bound). Compare against /joint_states (post-mixer, "wheel
   // outputs") to see which stage any chatter enters at.
   if (rt_debug_controlled_pub_ && rt_debug_controlled_pub_->trylock()) {
     auto& msg = rt_debug_controlled_pub_->msg_;
     msg.header.stamp = time;
     msg.twist.linear.x = debug_raw_gyro_z;
     msg.twist.linear.y = debug_filtered_gyro_z;
+    msg.twist.angular.y = debug_imu_age;
     msg.twist.linear.z = controlled.vx;
     msg.twist.angular.x = controlled.vy;
     msg.twist.angular.z = controlled.wz;
