@@ -1,50 +1,55 @@
 #pragma once
 
 #include <array>
-#include <memory>
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "hardware_interface/sensor_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
-#include "robochief_zeromq_bridge_cpp_lib/subscriber.hpp"
+
+struct libusb_context;
+struct libusb_device_handle;
 
 namespace robochief_ros2_control {
 
-/// Sensor-only hardware interface for accel+gyro data polled off a Crazyflie/
-/// Bolt board's own onboard IMU. cflib (the only CRTP/USB client available)
-/// is Python-only, so scripts/crazyflie_imu_bridge.py owns the actual USB
-/// link and republishes samples over a LOOPBACK-only ZMQ PUB socket -- this
-/// never leaves the Jetson, unlike the mp1-passthrough IMU path, which
-/// crosses the A7 bridge and a real network hop.
+/// Sensor-only hardware interface for the accel+gyro of a Crazyflie/Bolt,
+/// read directly over USB with libusb in its own thread -- no Python, no
+/// cflib, no separate bridge process, no ZMQ. The thread speaks CRTP (see
+/// crtp.hpp): it resets any log blocks left from a previous session, looks up
+/// acc.x/y/z and gyro.x/y/z in the log TOC by name, creates one block holding
+/// all six and starts it at log_period_ms. It reconnects on its own if the
+/// board is unplugged or goes quiet.
 ///
-/// Wire format is 7 little-endian doubles [ax,ay,az,gx,gy,gz,stamp] (m/s^2,
-/// rad/s, then a CLOCK_MONOTONIC receipt timestamp in seconds from the
-/// bridge process), no protobuf: this is a private, single-consumer local
-/// channel, not a schema shared across repos, so a fixed struct is the
-/// honest minimum rather than dragging in machinery nothing else needs.
+/// The Crazyflie firmware hands out gyro already filtered and calibrated, in
+/// deg/s, and acceleration in G; both are converted to SI here.
 ///
-/// The stamp is exported as "imu/stamp" alongside the usual fields so a
-/// consumer (e.g. slip estimation, comparing this against wheel odometry)
-/// can tell how stale a sample is instead of assuming it's as fresh as the
-/// control tick that read it. It shares a clock domain with VescTransport's
-/// last_update_ns() (both CLOCK_MONOTONIC, same host) but not its units --
-/// this is seconds (double, ros2_control state interfaces are all doubles),
-/// that one is nanoseconds (int64).
+/// "imu/stamp" is the receipt time of the sample in CLOCK_MONOTONIC seconds,
+/// the clock VescTransport stamps wheel telemetry with and OmniDriveController
+/// judges staleness against. It marks when the USB read completed, so it
+/// excludes the Crazyflie's internal and USB-transfer time before that.
 ///
-/// Exports the same "imu/<field>" state interface names
-/// Mp1BridgeSystemHardware uses, so OmniDriveController's closed-loop-yaw
-/// logic works unchanged regardless of which hardware component the IMU
-/// state interface actually comes from.
+/// Parameters (hardware <param> in the xacro):
+///   log_period_ms       log block period, default 2 (500 Hz). 1 ms is the
+///                       protocol's floor; the firmware updates gyro at 1 kHz.
+///   rx_thread_priority  SCHED_FIFO priority of the reader, default 55; 0 leaves
+///                       it on the normal scheduler. Needs an rtprio limit.
 class CrazyflieImuHardware : public hardware_interface::SensorInterface {
 public:
   RCLCPP_SHARED_PTR_DEFINITIONS(CrazyflieImuHardware)
 
+  ~CrazyflieImuHardware() override;
+
   hardware_interface::CallbackReturn on_init(
     const hardware_interface::HardwareInfo& info) override;
   hardware_interface::CallbackReturn on_configure(
+    const rclcpp_lifecycle::State& previous_state) override;
+  hardware_interface::CallbackReturn on_cleanup(
     const rclcpp_lifecycle::State& previous_state) override;
 
   std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
@@ -53,13 +58,24 @@ public:
     const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
 private:
-  void on_sample(const std::string& raw);
+  void rx_thread_fn();
+  void stop_thread();
+  libusb_device_handle* open_crazyflie();
+  bool start_logging(libusb_device_handle* h);
+  void close_crazyflie(libusb_device_handle* h);
+  bool send(libusb_device_handle* h, const std::vector<uint8_t>& pkt);
+  int recv(libusb_device_handle* h, uint8_t* buf, int timeout_ms);
+  /// Send pkt and wait for a reply accepted by `match`, retrying on timeout.
+  template <typename Match>
+  bool request(libusb_device_handle* h, const std::vector<uint8_t>& pkt, Match match,
+               int timeout_ms = 100, int attempts = 3);
 
-  std::string bridge_host_{"127.0.0.1"};
-  uint16_t zmq_port_{5560};
+  int log_period_ms_{2};
+  int rx_thread_priority_{55};
 
-  void* zmq_context_{nullptr};
-  std::unique_ptr<robochief_zeromq_bridge_cpp_lib::Subscriber> sub_;
+  libusb_context* usb_ctx_{nullptr};
+  std::thread rx_thread_;
+  std::atomic<bool> running_{false};
 
   std::mutex sample_mtx_;
   std::array<double, 7> latest_sample_{};  // ax,ay,az,gx,gy,gz,stamp
