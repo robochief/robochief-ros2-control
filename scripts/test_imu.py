@@ -6,8 +6,9 @@
 Default duration 10 s, port 5560 (crazyflie_imu_bridge.py's default). Run the
 bridge script first -- this only subscribes, it doesn't touch the Crazyflie.
 
-Validates the actual link CrazyflieImuHardware consumes (loopback ZMQ, 6
-little-endian doubles), independent of building/running the C++ node -- useful
+Validates the actual link CrazyflieImuHardware consumes (loopback ZMQ, 7
+little-endian doubles: ax,ay,az,gx,gy,gz, then the bridge's time.monotonic()
+receipt stamp), independent of building/running the C++ node -- useful
 for hardware bring-up before ros2_control is even in the loop. For the raw
 USB/CRTP link itself (no bridge, no ZMQ), see crazyflie-firmware's own
 tools/pose_viz/pose_viz.py.
@@ -45,6 +46,7 @@ def main():
           f"(run scripts/crazyflie_imu_bridge.py first if nothing arrives)")
 
     samples = []  # (t, ax, ay, az, gx, gy, gz)
+    ages = []     # seconds from bridge receipt to here
     t0 = time.time()
     last_report = t0
     n_bad = 0
@@ -55,14 +57,17 @@ def main():
                 raw = sub.recv()
             except zmq.Again:
                 continue
-            if len(raw) != 8 * 6:
+            if len(raw) != 8 * 7:
                 n_bad += 1
                 continue
-            vals = struct.unpack('<6d', raw)
+            *vals, stamp = struct.unpack('<7d', raw)
+            # The bridge stamps with time.monotonic() and this runs on the same
+            # host, so the two clocks are directly comparable.
+            ages.append(time.monotonic() - stamp)
             t = time.time() - t0
             samples.append((t, *vals))
             if csv_writer:
-                csv_writer.writerow([t, *vals])
+                csv_writer.writerow([t, *vals, stamp])
 
             now = time.time()
             if now - last_report >= 1.0:
@@ -94,6 +99,9 @@ def main():
 
     print(f"\n=== {len(samples)} samples over {duration:.2f}s ===")
     print(f"measured rate: {hz:.1f} Hz  (inter-sample jitter std: {jitter*1000:.2f} ms)")
+    a = sorted(ages)
+    print(f"sample age, bridge receipt -> here: median {a[len(a)//2]*1000:.2f} ms  "
+          f"p99 {a[min(int(0.99*len(a)), len(a)-1)]*1000:.2f} ms  max {a[-1]*1000:.2f} ms")
     if n_bad:
         print(f"WARNING: {n_bad} malformed messages ignored (wrong size -- bridge "
               f"script version mismatch?)")
