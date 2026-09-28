@@ -137,9 +137,10 @@ sudo setcap cap_sys_nice+ep $(which ros2_control_node)
 2. Set CAN IDs 1/2/3 and CAN baud 1 Mbps in VESC Tool. Confirm CAN scan from VESC #1 sees the others.
 3. Install udev rule, replug USB, confirm `/dev/vesc0` appears.
 4. `colcon build && colcon test` — all tests pass.
-5. Launch bringup, then `ros2 control list_hardware_interfaces` — three velocity command interfaces + six state interfaces.
-6. `ros2 topic pub /cmd_vel geometry_msgs/Twist '{linear: {x: 0.1}}'` — robot moves forward; verify `/odom` updates accordingly.
-7. Drive a 1 m square open-loop on the floor; record odom drift. If yaw drift is large, recheck wheel angle convention.
+5. Launch bringup, then `ros2 control list_hardware_interfaces` — three velocity command interfaces; state interfaces are position + velocity per wheel (6), `battery/voltage|current` (2) and `vesc/telemetry_stamp_1..3` + `vesc/write_us` (4), plus seven `imu/*` with `use_crazyflie_imu:=true`.
+6. **Verify `pole_pairs × gear_ratio` with a tachometer**, robot lifted — see [§8](#verifying-pole_pairs--gear_ratio-with-a-tachometer). Do not skip this: a wrong value is invisible from ROS.
+7. `ros2 topic pub /cmd_vel geometry_msgs/Twist '{linear: {x: 0.1}}'` — robot moves forward; verify `/odom` updates accordingly.
+8. Drive a 1 m square open-loop on the floor; record odom drift. If yaw drift is large, recheck wheel angle convention.
 
 Launch command:
 ```bash
@@ -152,11 +153,44 @@ ros2 launch robochief_ros2_control bringup.launch.py
 
 | Parameter | Default | How to calibrate |
 |---|---|---|
-| `pole_pairs` | `2` | Motor has 4 poles → 2 pole pairs. Confirm in VESC Tool motor detection. |
+| `pole_pairs` | `2` | Motor datasheet: 4 poles → 2 pole pairs. **Verify with a tachometer** (below) — *not* with VESC Tool's motor detection, which reported 7 on rc99 and was wrong. |
 | `wheel_radius` | `0.0485` m | Measure the omni wheel contact-patch radius with calipers. |
 | `base_radius` | `0.165` m | Measure the distance from robot center to each wheel contact patch. |
 | `wheel_angles_deg` | `[0, 120, 240]` | Verify by commanding `vx=0.1, vy=0, wz=0`: wheel 1 (front, 0°) should not rotate; wheels 2 and 3 should rotate with equal speed and opposite sign. |
-| `gear_ratio` | `4.3` | 4.3:1 planetary gearbox. Rated output: 930 RPM, 10.2 kg·cm @ 24 V / 7 A. |
+| `gear_ratio` | `4.3` | 4.3:1 planetary gearbox. Rated output: 930 RPM, 10.2 kg·cm @ 24 V / 7 A. Verified together with `pole_pairs` by the tachometer test below — only their product matters. |
+
+### Verifying `pole_pairs × gear_ratio` with a tachometer
+
+ERPM is sensed on the motor's ungeared rear shaft, so the wheel turns at `erpm / (pole_pairs × gear_ratio)` — `erpm / 8.6` with the values above. **ROS cannot detect a wrong value here on its own:** `VescSystemHardware` converts commands *and* feedback with the same factor, so the error cancels and `/joint_states` reports exactly what was commanded while the wheel physically turns at a different speed. Only an external measurement catches it.
+
+With the robot lifted, launch the stack:
+
+```bash
+ros2 launch robochief_ros2_control bringup.launch.py \
+    use_crazyflie_imu:=true use_joy:=false use_rviz:=false
+```
+
+(`use_crazyflie_imu:=true` because `closed_loop_yaw` is on in `controllers.yaml`; without the IMU interface the omni controller will not activate.)
+
+In a second terminal on the same `ROS_DOMAIN_ID`, hand the wheels to the per-wheel controller and run the test, holding the tachometer on the wheel under test:
+
+```bash
+ros2 control set_controller_state omni_drive_controller inactive
+ros2 run controller_manager spawner wheel_velocity_controller
+ros2 run robochief_ros2_control test_pole_pairs.py --wheel 1 --rpm 120,240,600
+```
+
+The script spins that wheel at each RPM, prints what ROS reports, then asks for the tachometer reading and computes `implied = configured × rpm_cmd / rpm_tacho`. Repeat for `--wheel 2` and `--wheel 3`.
+
+| Result | Meaning |
+|---|---|
+| implied ≈ 8.6 at every speed | configuration is correct |
+| implied constant across speeds, but ≠ 8.6 | pure scale error — set `pole_pairs`/`gear_ratio` to match the implied product |
+| `tacho / cmd` varies with speed | not a scale error — look for slip, current limiting or a speed cap |
+
+The ROS-reported RPM will match the command in every case; that is expected and proves nothing. The script's `--pole-pairs`/`--gear-ratio` defaults must match the xacro, since the verdict is computed relative to them.
+
+Reference (rc99, 2026-09-22): implied product 8.48–8.53 from 120 to 1200 RPM against 8.6 from the datasheet. The previous `7 × 1.0`, taken from VESC Tool's detection, had every wheel turning at `7 / 8.6 = 0.81×` of command, and scaled odometry by the same factor.
 
 Velocity verification:
 ```bash
