@@ -65,15 +65,16 @@
     </ros2_control>
 
     <!-- Separate ros2_control block: a sensor-only hardware component, combined
-         with the one above under the same controller_manager. Needs
-         scripts/crazyflie_imu_bridge.py running separately (cflib is
-         Python-only); see CrazyflieImuHardware's own doc comment. -->
+         with the one above under the same controller_manager. It reads the
+         Crazyflie over USB itself, in its own thread; see
+         CrazyflieImuHardware's doc comment. log_period_ms 2 = 500 Hz (1 is the
+         floor). rx_thread_priority is the reader's SCHED_FIFO priority. -->
     <xacro:if value="${use_crazyflie_imu}">
     <ros2_control name="CrazyflieImu" type="sensor">
       <hardware>
         <plugin>robochief_ros2_control/CrazyflieImuHardware</plugin>
-        <param name="bridge_host">127.0.0.1</param>
-        <param name="zmq_port">5560</param>
+        <param name="log_period_ms">2</param>
+        <param name="rx_thread_priority">55</param>
       </hardware>
       <sensor name="imu">
         <state_interface name="linear_acceleration.x"/>

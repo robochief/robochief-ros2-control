@@ -1,8 +1,8 @@
 import os
 
-from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import Command, LaunchConfiguration, PythonExpression
@@ -29,8 +29,6 @@ def generate_launch_description():
     use_wp_follower   = LaunchConfiguration('use_wp_follower')
     use_namespace     = LaunchConfiguration('use_namespace')
     use_vicon         = LaunchConfiguration('use_vicon')
-    crazyflie_uri       = LaunchConfiguration('crazyflie_uri')
-    crazyflie_period_ms = LaunchConfiguration('crazyflie_period_ms')
     use_joy             = LaunchConfiguration('use_joy')
 
     declare_mock = DeclareLaunchArgument(
@@ -41,10 +39,9 @@ def generate_launch_description():
     declare_crazyflie_imu = DeclareLaunchArgument(
         'use_crazyflie_imu',
         default_value='false',
-        description='Add the CrazyflieImuHardware sensor component (gyro+accel over a '
-                    'loopback ZMQ link) for closed-loop yaw. This also launches '
-                    'crazyflie_imu_bridge.py, which owns the actual USB/CRTP link '
-                    '(cflib is Python-only, so it runs as a separate process).',
+        description='Add the CrazyflieImuHardware sensor component (gyro+accel read '
+                    'straight off the Crazyflie over USB, in its own thread) for '
+                    'closed-loop yaw.',
     )
     declare_rviz = DeclareLaunchArgument(
         'use_rviz',
@@ -70,17 +67,6 @@ def generate_launch_description():
         'use_vicon',
         default_value='false',
         description='Use Vicon motion capture as the pose source instead of wheel odometry',
-    )
-    declare_crazyflie_uri = DeclareLaunchArgument(
-        'crazyflie_uri',
-        default_value='usb://0',
-        description='cflib connection URI for crazyflie_imu_bridge.py (only used when '
-                    'use_crazyflie_imu:=true)',
-    )
-    declare_crazyflie_period_ms = DeclareLaunchArgument(
-        'crazyflie_period_ms',
-        default_value='2',
-        description='Log period in ms passed to crazyflie_imu_bridge.py',
     )
     declare_joy = DeclareLaunchArgument(
         'use_joy',
@@ -130,18 +116,6 @@ def generate_launch_description():
             ('/odom',    odom_topic),
             ('/cmd_vel', cmd_vel_topic),
         ],
-    )
-
-    # cflib has no C++ port, so it can't run inside ros2_control_node itself --
-    # this owns the actual USB/CRTP link in a separate process and publishes
-    # over loopback ZMQ; CrazyflieImuHardware (in-process) just subscribes.
-    crazyflie_bridge_process = ExecuteProcess(
-        cmd=[os.path.join(
-            get_package_prefix('robochief_ros2_control'),
-            'lib', 'robochief_ros2_control', 'crazyflie_imu_bridge.py'),
-            crazyflie_uri, crazyflie_period_ms],
-        output='screen',
-        condition=IfCondition(use_crazyflie_imu),
     )
 
     joint_state_broadcaster_spawner = Node(
@@ -307,12 +281,9 @@ def generate_launch_description():
         declare_wp_follower,
         declare_namespace,
         declare_vicon,
-        declare_crazyflie_uri,
-        declare_crazyflie_period_ms,
         declare_joy,
         robot_state_publisher_node,
         control_node,
-        crazyflie_bridge_process,
         joint_state_broadcaster_spawner,
         RegisterEventHandler(
             event_handler=OnProcessExit(

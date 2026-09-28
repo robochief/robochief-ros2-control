@@ -21,18 +21,9 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(realtime_tools REQUIRED)
 find_package(sensor_msgs REQUIRED)
-
-# --- crazyflie-imu: local (loopback-only) ZMQ link to the Python bridge that
-# owns the actual USB/CRTP connection (cflib has no C++ port). Scoped to the
-# crazyflie_imu_hardware target so the VESC/kinematics library stays dep-free.
-# No protobuf here -- this channel is private and single-consumer, unlike the
-# mp1-passthrough uplink which is a schema shared across repos.
-include(cmake/CPM.cmake)
-CPMAddPackage(
-  NAME robochief_zeromq_bridge_cpp_lib
-  GIT_REPOSITORY "git@gitlab.cc-asp.fraunhofer.de:robochief/robochief-zeromq-bridge-cpp-lib.git"
-  GIT_TAG 7c245a062691836a6a71b9df8a311faa5ba4945f
-  OPTIONS "BUILD_EXAMPLES OFF")
+# crazyflie_imu_hardware talks CRTP to the Crazyflie over USB itself.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
 
 add_library(robochief_ros2_control SHARED
   src/vesc_packet.cpp
@@ -51,8 +42,8 @@ ament_target_dependencies(robochief_ros2_control
 )
 pluginlib_export_plugin_description_file(hardware_interface plugins/vesc_system_hardware_plugin.xml)
 
-# Separate library: it alone pulls in the ZMQ bridge lib, kept off the
-# VESC/kinematics library above.
+# Separate library: it alone needs libusb, kept off the VESC/kinematics
+# library above.
 add_library(crazyflie_imu_hardware SHARED
   src/crazyflie_imu_hardware.cpp
 )
@@ -60,9 +51,8 @@ target_include_directories(crazyflie_imu_hardware PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
-target_include_directories(crazyflie_imu_hardware PRIVATE
-  ${robochief_zeromq_bridge_cpp_lib_SOURCE_DIR}/include)
-target_link_libraries(crazyflie_imu_hardware robochief_zeromq_bridge_cpp_lib)
+target_include_directories(crazyflie_imu_hardware SYSTEM PRIVATE ${LIBUSB_INCLUDE_DIRS})
+target_link_libraries(crazyflie_imu_hardware ${LIBUSB_LIBRARIES})
 ament_target_dependencies(crazyflie_imu_hardware
   hardware_interface pluginlib rclcpp rclcpp_lifecycle
 )
@@ -112,6 +102,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_velocity_controller test/test_velocity_controller.cpp)
   target_include_directories(test_velocity_controller PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+  # Header-only CRTP framing/parsing; no Crazyflie needed.
+  ament_add_gtest(test_crtp test/test_crtp.cpp)
+  target_include_directories(test_crtp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 endif()
 
 install(TARGETS robochief_ros2_control omni_drive_controller battery_state_broadcaster
@@ -120,10 +114,8 @@ install(TARGETS robochief_ros2_control omni_drive_controller battery_state_broad
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
 )
-# Plugin lib loaded at runtime via pluginlib; it links a private CPM target, so
-# it is installed but NOT part of the ament export set (nothing links it
-# downstream) -- same reasoning as mp1_bridge_hardware on the mp1-passthrough
-# branch.
+# Plugin lib loaded at runtime via pluginlib; nothing links it downstream, so
+# it is installed but not part of the ament export set.
 install(TARGETS crazyflie_imu_hardware
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
