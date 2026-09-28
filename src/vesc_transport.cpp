@@ -157,36 +157,38 @@ void VescTransport::rx_thread_fn() {
   uint8_t read_buf[256];
 
   int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
-  // One GET_VALUES reply times out if not received within 5 ms.
-  constexpr int64_t kTelemTimeoutNs = 5000000LL;
-  // Requests in flight at once.
+  // A GET_VALUES request is abandoned if its reply has not arrived within
+  // this long. It must sit well above the real round trip, not near it:
+  // abandoning a reply that is merely slow is worse than waiting, because
+  // the reply still arrives and gets credited to the NEXT request.
+  constexpr int64_t kTelemTimeoutNs = 50000000LL;
+  // Requests in flight at once. One: the reply to read next always belongs
+  // to the only outstanding request, so attribution cannot desync.
   //
-  // Measured on rc99, 2026-09-23 (scripts/telemetry_rate_test.py), not
-  // modeled from the configured baud rate -- /dev/vesc0 is a USB CDC-ACM
-  // virtual port, not a real UART, and 115200 vs. 921600 measured IDENTICAL
-  // (~0.5 ms round trip for the USB-direct wheel either way). The real
-  // per-wheel cost is the VESC's own CAN-forwarding latency, not USB
-  // bandwidth: USB-direct alone round-trips in ~0.5 ms (~2000 Hz), a
-  // CAN-forwarded wheel alone in ~2.6-2.8 ms (~370 Hz) once its own CAN path
-  // is idle-started. Round-robinning all 3 wheels costs ~6.1 ms/cycle
-  // (~0.5 + 2.7 + 2.8 ms, matches the isolated numbers), giving ~165 Hz per
-  // wheel -- already comfortably above the 100 Hz control/cmd rate, and this
-  // held equally at kMaxInFlight=1 (the old strict wait-for-reply design) and
-  // kMaxInFlight=2: pipelining measured NO improvement, because the
-  // bottleneck was never our own request scheduling or USB RX bandwidth --
-  // it's serialized inside the VESC's own CAN-forwarding, which we can't
-  // shorten from this side. Kept at 2 as harmless headroom, not a proven fix;
-  // revisit whether the added FIFO-attribution complexity is worth it.
+  // Why not pipeline (this was 2, with a 5 ms timeout). Measured on rc07,
+  // 2026-09-28, from vesc/telemetry_stamp_N in the running stack:
+  //   2 in flight, 5 ms timeout :  17-29 Hz/wheel, ~150 gaps per 20 s, nearly
+  //                                all exactly ~100 ms, worst 324 ms
+  //   2 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms
+  //   1 in flight, 5 ms timeout : 190 Hz/wheel, 0 gaps > 20 ms
+  //   1 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms  (this)
+  // With 2 in flight a CAN-forwarded reply round-trips in ~5.2 ms median, so
+  // the 5 ms timeout abandoned about half of them while they were still
+  // arriving; each late reply was then credited to the next request, the
+  // pending queue desynced, and the thread ended up waiting on a reply that
+  // was never coming -- inside a read() that VTIME lets block for 100 ms,
+  // before the timeout check below ever runs. Pipelining also bought nothing
+  // when it worked: the per-wheel cost is serialized inside the master VESC's
+  // CAN forwarding (USB-direct ~0.5 ms, CAN-forwarded ~2.7 ms round trip), not
+  // in our request scheduling.
   //
-  // Separately observed and reproduced: hammering the USB-direct wheel alone
-  // at its ~2000 Hz ceiling leaves the OTHER two wheels' CAN-forwarded
-  // telemetry completely dead (0 replies) for as long as that continues, and
-  // for a further ~1 s afterward -- some kind of starvation/backlog in the
-  // master VESC's own CAN-forwarding path when saturated with USB traffic,
-  // mechanism unconfirmed. The round-robin request pattern below never
-  // isolates one wheel like that, so it doesn't hit this in practice, but a
-  // future change that polls wheel 0 much harder than the others could.
-  constexpr size_t kMaxInFlight = 2;
+  // The VESC itself is not the problem: a standalone test interleaving
+  // SET_RPM x3 at 200 Hz with the GET_VALUES round-robin lost 0 replies.
+  // An earlier note here described CAN telemetry going dead for ~1 s after
+  // hammering the USB-direct wheel; on rc07 that did not reproduce when the
+  // port was reopened between runs, so it may be state carried on the open
+  // fd rather than inside the VESC. Unconfirmed either way.
+  constexpr size_t kMaxInFlight = 1;
 
   // Replies carry no sender ID (VESC firmware strips FORWARD_CAN before
   // replying), so attribution relies on the master VESC answering
