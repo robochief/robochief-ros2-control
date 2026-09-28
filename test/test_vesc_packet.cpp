@@ -141,6 +141,20 @@ TEST(VescPacket, ParseGetValuesRoundTrip) {
   EXPECT_EQ(out.tachometer, 5000);
   EXPECT_EQ(out.tachometer_abs, 5000);
   EXPECT_EQ(out.fault_code, 0u);
+  // Payload stops at fault_code: no sender id, so attribution must fall back.
+  EXPECT_EQ(out.controller_id, -1);
+
+  // Real VESC firmware continues with pid_pos (int32) then controller_id (u8)
+  // at byte 58, and more after it -- 74 bytes on rc07's VESCs.
+  push_i32(0);                        // pid_pos
+  push_u8(3);                         // controller_id
+  while (p.size() < 74) push_u8(0xAA);  // trailing fields, ignored
+  ASSERT_EQ(p.size(), 74u);
+  EXPECT_EQ(p[58], 3);
+  Values full;
+  ASSERT_TRUE(parse_get_values(p, full));
+  EXPECT_EQ(full.controller_id, 3);
+  EXPECT_NEAR(full.erpm, 10000.0f, 0.1f);  // earlier fields unaffected
 }
 
 TEST(VescPacket, ParseGetValuesTooShortReturnsFalse) {
