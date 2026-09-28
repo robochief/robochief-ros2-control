@@ -2,6 +2,7 @@
 
 #include <sys/mman.h>
 
+#include <chrono>
 #include <cmath>
 #include <string>
 
@@ -117,6 +118,11 @@ std::vector<hardware_interface::StateInterface> VescSystemHardware::export_state
   }
   interfaces.emplace_back("battery", "voltage", &hw_battery_voltage_);
   interfaces.emplace_back("battery", "current", &hw_battery_current_);
+  for (size_t i = 0; i < 3; ++i) {
+    interfaces.emplace_back("vesc", "telemetry_stamp_" + std::to_string(i + 1),
+                            &hw_telem_stamp_[i]);
+  }
+  interfaces.emplace_back("vesc", "write_us", &hw_write_us_);
   return interfaces;
 }
 
@@ -151,6 +157,7 @@ hardware_interface::return_type VescSystemHardware::read(
 
     if (i == 0) hw_battery_voltage_ = v.v_in;
     battery_current += v.current_motor;
+    hw_telem_stamp_[i] = static_cast<double>(transport_->last_update_ns(i)) * 1e-9;
   }
   hw_battery_current_ = battery_current;
   return hardware_interface::return_type::OK;
@@ -158,11 +165,14 @@ hardware_interface::return_type VescSystemHardware::read(
 
 hardware_interface::return_type VescSystemHardware::write(
   const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
+  const auto t0 = std::chrono::steady_clock::now();
   for (size_t i = 0; i < 3; ++i) {
     double cmd = hw_commands_[i];
     if (invert_[i]) cmd = -cmd;
     transport_->set_rpm(i, rads_to_erpm(cmd));
   }
+  hw_write_us_ = std::chrono::duration<double, std::micro>(
+      std::chrono::steady_clock::now() - t0).count();
   return hardware_interface::return_type::OK;
 }
 

@@ -59,6 +59,16 @@ private:
   double hw_battery_voltage_{0.0};
   double hw_battery_current_{0.0};
 
+  // Diagnostics, exported under the "vesc" gpio. telemetry_stamp is when the
+  // RX thread received each wheel's latest reply, in CLOCK_MONOTONIC seconds --
+  // the same clock and units as CrazyflieImuHardware's imu/stamp, so the two
+  // are directly comparable. A wheel whose stamp stops advancing is dead, which
+  // velocity alone cannot show: a stopped wheel reads 0 whether its telemetry
+  // is fresh or stale. write_us is how long the previous write() took, mutex
+  // wait included -- i.e. how much of the tick sending the commands cost.
+  std::array<double, 3> hw_telem_stamp_{};
+  double hw_write_us_{0.0};
+
   double erpm_to_rads(float erpm) const;
   int32_t rads_to_erpm(double rads) const;
 };
