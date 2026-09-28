@@ -2,9 +2,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -53,8 +55,11 @@ bool VescTransport::open(const Config& cfg) {
   cfmakeraw(&tty);
   cfsetispeed(&tty, B115200);
   cfsetospeed(&tty, B115200);
+  // read() never waits: the RX thread waits in poll() instead, with a
+  // deadline tied to the pending request. VTIME cannot do that -- its unit is
+  // 0.1 s, and while read() sat in it the telemetry timeout could not fire.
   tty.c_cc[VMIN]  = 0;
-  tty.c_cc[VTIME] = 1;  // 0.1 second read timeout
+  tty.c_cc[VTIME] = 0;
 
   if (tcsetattr(fd_, TCSANOW, &tty) != 0) {
     fprintf(stderr, "[VescTransport] tcsetattr failed: %s\n", strerror(errno));
@@ -158,10 +163,13 @@ void VescTransport::rx_thread_fn() {
 
   int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
   // A GET_VALUES request is abandoned if its reply has not arrived within
-  // this long. It must sit well above the real round trip, not near it:
-  // abandoning a reply that is merely slow is worse than waiting, because
-  // the reply still arrives and gets credited to the NEXT request.
-  constexpr int64_t kTelemTimeoutNs = 50000000LL;
+  // this long, and the round-robin moves on. Since replies are attributed by
+  // controller_id (below), abandoning one that is merely slow no longer
+  // misattributes it -- it is still credited to the right wheel when it
+  // lands -- so this is purely how long a DEAD wheel may hold up the other
+  // two. 20 ms is ~4x the worst healthy round trip measured with one request
+  // in flight (~5.4 ms), so healthy replies are never abandoned.
+  constexpr int64_t kTelemTimeoutNs = 20000000LL;
   // Requests in flight at once. One: the reply to read next always belongs
   // to the only outstanding request, so attribution cannot desync.
   //
@@ -171,7 +179,12 @@ void VescTransport::rx_thread_fn() {
   //                                all exactly ~100 ms, worst 324 ms
   //   2 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms
   //   1 in flight, 5 ms timeout : 190 Hz/wheel, 0 gaps > 20 ms
-  //   1 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms  (this)
+  //   1 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms
+  //   1 in flight, 20 ms timeout, poll() wait, controller_id attribution
+  //   (this):                      190 Hz/wheel healthy, 0 gaps > 20 ms;
+  //                                with wheel 3 pointed at an unused CAN id
+  //                                (a dead VESC), wheels 1+2 hold 43.8 Hz,
+  //                                where the VTIME read left them at 9.7 Hz
   // With 2 in flight a CAN-forwarded reply round-trips in ~5.2 ms median, so
   // the 5 ms timeout abandoned about half of them while they were still
   // arriving; each late reply was then credited to the next request, the
@@ -190,21 +203,40 @@ void VescTransport::rx_thread_fn() {
   // fd rather than inside the VESC. Unconfirmed either way.
   constexpr size_t kMaxInFlight = 1;
 
-  // Replies carry no sender ID (VESC firmware strips FORWARD_CAN before
-  // replying), so attribution relies on the master VESC answering
-  // CAN-forwarded requests in the order it received them. pending_ is that
-  // assumption made explicit: front() is always the oldest still-unanswered
-  // request, and the next GET_VALUES payload to parse is assumed to be its
-  // reply. Unverified beyond firmware inspection -- if a future VESC firmware
-  // reorders forwarded replies, attribution silently corrupts.
+  // Attribution. The GET_VALUES reply carries the sending VESC's
+  // controller_id, so a reply is credited to the wheel whose CAN id matches
+  // it, and retires that wheel's outstanding request wherever it sits in the
+  // queue. This makes attribution independent of timing: a reply that shows
+  // up after its request was abandoned still lands on the right wheel. (An
+  // earlier version assumed replies carried no sender id and matched them by
+  // arrival order; that is what let a late reply corrupt every attribution
+  // after it.) Only a payload too short to include the id -- older firmware
+  // -- falls back to arrival order. A reply from an id that is not one of our
+  // three wheels is dropped rather than guessed at.
   std::deque<PendingRequest> pending;
   size_t next_wheel = 0;
 
   while (running_.load()) {
-    // Read available bytes
-    ssize_t n = read(fd_, read_buf, sizeof(read_buf));
-    if (n > 0) {
-      rx_buf.insert(rx_buf.end(), read_buf, read_buf + n);
+    // Wait for bytes, but never past the oldest request's deadline, so the
+    // timeout below fires on time. Capped at 10 ms so the command watchdog
+    // still gets checked regularly.
+    int wait_ms = 10;
+    if (!pending.empty()) {
+      const int64_t left_ns = pending.front().sent_ns + kTelemTimeoutNs - now_ns();
+      wait_ms = static_cast<int>(std::clamp<int64_t>((left_ns + 999999) / 1000000, 0, 10));
+    }
+    struct pollfd pfd = {fd_, POLLIN, 0};
+    if (::poll(&pfd, 1, wait_ms) > 0) {
+      if (pfd.revents & POLLIN) {
+        ssize_t n = read(fd_, read_buf, sizeof(read_buf));
+        if (n > 0) {
+          rx_buf.insert(rx_buf.end(), read_buf, read_buf + n);
+        }
+      } else {
+        // POLLERR/POLLHUP: the device went away. poll() would return
+        // immediately forever, so back off instead of spinning a core.
+        usleep(10000);
+      }
     }
 
     // Parse complete frames
@@ -212,17 +244,30 @@ void VescTransport::rx_thread_fn() {
     for (auto& payload : payloads) {
       if (payload.empty()) continue;
       vesc::Values vals;
-      if (vesc::parse_get_values(payload, vals) && !pending.empty()) {
-        size_t wheel = pending.front().wheel;
-        pending.pop_front();
-        int64_t rx_ns = now_ns();
-        {
-          std::lock_guard<std::mutex> lock(values_mutex_);
-          cached_values_[wheel] = vals;
+      if (!vesc::parse_get_values(payload, vals)) continue;
+
+      int wheel_i = -1;
+      if (vals.controller_id >= 0) {
+        for (size_t k = 0; k < 3; ++k) {
+          if (cfg_.can_ids[k] == vals.controller_id) wheel_i = static_cast<int>(k);
         }
-        rx_counts_[wheel].fetch_add(1);
-        last_update_ns_[wheel].store(rx_ns);
+        if (wheel_i < 0) continue;  // not one of ours
+      } else if (!pending.empty()) {
+        wheel_i = static_cast<int>(pending.front().wheel);  // legacy fallback
+      } else {
+        continue;
       }
+      const size_t wheel = static_cast<size_t>(wheel_i);
+      for (auto it = pending.begin(); it != pending.end(); ++it) {
+        if (it->wheel == wheel) { pending.erase(it); break; }
+      }
+      const int64_t rx_ns = now_ns();
+      {
+        std::lock_guard<std::mutex> lock(values_mutex_);
+        cached_values_[wheel] = vals;
+      }
+      rx_counts_[wheel].fetch_add(1);
+      last_update_ns_[wheel].store(rx_ns);
     }
 
     int64_t now = now_ns();

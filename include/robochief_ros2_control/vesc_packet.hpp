@@ -30,6 +30,11 @@ struct Values {
   int32_t  tachometer_abs = 0;
   // Fault code: uint8
   uint32_t fault_code     = 0;
+  // controller_id of the VESC that sent this reply (payload byte 58, after
+  // pid_pos), or -1 if the payload stops short of it. Lets a reply be
+  // attributed to its wheel directly instead of by arrival order. Verified on
+  // rc07's VESCs: 74-byte payload, byte 58 == each wheel's CAN id.
+  int      controller_id  = -1;
 };
 
 /// CRC-16/XMODEM: poly=0x1021, init=0x0000, no reflect, no final XOR.

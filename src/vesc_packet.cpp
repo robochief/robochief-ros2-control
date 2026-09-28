@@ -172,6 +172,12 @@ bool parse_get_values(const std::vector<uint8_t>& payload, Values& out) {
   out.tachometer_abs = read_i32();
   out.fault_code    = read_u8();
 
+  out.controller_id = -1;
+  if (payload.size() >= i + 5) {
+    read_i32();  // pid_pos
+    out.controller_id = read_u8();
+  }
+
   return true;
 }
 
