@@ -79,6 +79,10 @@ omni_drive_controller:
     yaw_filter_hz: 0.0   # off -- gyro.z is already filtered at the firmware source
     i_clamp: 5.0
     yaw_deadband: 0.02
+    # Oldest IMU sample (by imu/stamp) the yaw loop will act on. Older -- the
+    # bridge died, the Crazyflie is unplugged -- and the loop drops to
+    # feedforward and logs it, instead of correcting against a frozen gyro.
+    imu_timeout: 0.01
     pid_vx:   [0.0, 0.0, 0.0]
     pid_vy:   [0.0, 0.0, 0.0]
     pid_vyaw: [1.0, 0.0, 0.0]
