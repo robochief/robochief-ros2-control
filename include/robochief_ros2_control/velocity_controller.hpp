@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 
 #include "robochief_ros2_control/omni_kinematics.hpp"
@@ -25,6 +26,13 @@ struct PidGains {
   // velocity -- this happened on rc00 on 2026-09-15 within ~30s of activation,
   // with no cmd_vel ever published. 0.0 (the old, unsafe default) disables it.
   double deadband{0.0};
+  // Time constant (s) with which the integral drains toward zero while the
+  // error sits inside the deadband; <= 0 freezes it there instead (the old
+  // behaviour). Freezing left rc99 holding the wind-up from a rotation's
+  // overshoot (+-0.1..0.2 rad/s) after the robot stopped, commanding a slow
+  // creep the deadband then hid from the integral forever. Draining only ever
+  // moves the integral toward zero, so it cannot wind up from gyro bias.
+  double i_leak_tau{0.0};
 };
 
 class AxisPid {
@@ -38,9 +46,14 @@ public:
   double step(double setpoint, double measured, double dt) {
     if (dt <= 0.0) return setpoint;
     double error = setpoint - measured;
-    if (std::abs(error) < g_.deadband) error = 0.0;
+    const bool in_band = std::abs(error) < g_.deadband;
+    if (in_band) error = 0.0;
 
-    integral_ += error * dt;
+    if (in_band && g_.i_leak_tau > 0.0) {
+      integral_ *= std::max(0.0, 1.0 - dt / g_.i_leak_tau);
+    } else {
+      integral_ += error * dt;
+    }
     double i_term = g_.ki * integral_;
     if (g_.i_clamp > 0.0) {
       if (i_term > g_.i_clamp) { i_term = g_.i_clamp; integral_ = i_term / g_.ki; }

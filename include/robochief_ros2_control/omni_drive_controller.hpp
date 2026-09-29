@@ -93,7 +93,7 @@ private:
   // mp1-passthrough branch for that half once this closes the loop.
   //
   // Dynamic reconfigure: gyro_z_sign, yaw_filter_hz, i_clamp, yaw_deadband,
-  // imu_timeout, pid_vx/vy/vyaw are live-settable via `ros2 param set` while active -- see
+  // i_leak_tau, imu_timeout, pid_vx/vy/vyaw are live-settable via `ros2 param set` while active -- see
   // on_set_parameters. closed_loop_yaw itself is NOT live: whether the IMU
   // state interface got claimed at all was decided once, at configure time,
   // by state_interface_configuration(); a live flip to true when it wasn't
@@ -119,6 +119,7 @@ private:
   std::mutex tunable_mutex_;
   double i_clamp_{0.0};
   double yaw_deadband_{0.0};
+  double i_leak_tau_{0.0};
   // Max age of an IMU sample (by imu/stamp) the yaw loop will act on; older
   // and the loop drops to feedforward until fresh samples return. 10 ms is
   // ~3x the worst age measured on a healthy 500 Hz stream.

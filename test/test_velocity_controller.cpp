@@ -152,3 +152,29 @@ TEST(VelocityController, deadband_prevents_windup_from_sensor_bias) {
     EXPECT_DOUBLE_EQ(out, 0.0);
   }
 }
+
+// rc99, 2026-09-29 (rosbag2_2026_09_29-17_24_21): a rotation's overshoot left
+// the integral wound (~-1.2 rad/s). Once the gyro settled inside the deadband
+// the integral froze at ~-0.1..-0.2 rad/s and kept commanding a slow creep.
+// With i_leak_tau it drains to ~0 instead; without it, it stays put.
+TEST(VelocityController, integral_leaks_inside_deadband) {
+  const double dt = 0.005;
+  auto wound = [&](double leak_tau) {
+    AxisPid pid{PidGains{5.5, 15.0, 0.02, 4.0, 0.02, leak_tau}};
+    for (int i = 0; i < 20; ++i) pid.step(0.0, 0.5, dt);  // overshoot: winds to -0.75
+    double out = 0.0;
+    for (int i = 0; i < 400; ++i) out = pid.step(0.0, 0.01, dt);  // 2 s inside the band
+    return out;  // setpoint 0, error 0 in band: the output is the integral term
+  };
+  EXPECT_NEAR(wound(0.0), -0.75, 1e-9) << "frozen: the creep the bag showed";
+  EXPECT_NEAR(wound(0.3), 0.0, 0.002) << "2 s = ~6.7 tau of draining";
+}
+
+// The leak only moves the integral toward zero: a constant in-band bias
+// cannot build it up from zero (the rc00 rule still holds with the leak on).
+TEST(VelocityController, integral_leak_cannot_wind_up_from_bias) {
+  AxisPid pid{PidGains{5.5, 15.0, 0.02, 4.0, 0.02, 0.3}};
+  double out = 0.0;
+  for (int i = 0; i < 6000; ++i) out = pid.step(0.0, -0.005, 0.005);
+  EXPECT_DOUBLE_EQ(out, 0.0);
+}
