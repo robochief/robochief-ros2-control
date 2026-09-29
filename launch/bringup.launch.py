@@ -24,6 +24,7 @@ def generate_launch_description():
 
     use_mock_hardware = LaunchConfiguration('use_mock_hardware')
     use_crazyflie_imu = LaunchConfiguration('use_crazyflie_imu')
+    vesc_transport    = LaunchConfiguration('vesc_transport')
     use_rviz          = LaunchConfiguration('use_rviz')
     use_planner       = LaunchConfiguration('use_planner')
     use_wp_follower   = LaunchConfiguration('use_wp_follower')
@@ -42,6 +43,12 @@ def generate_launch_description():
         description='Add the CrazyflieImuHardware sensor component (gyro+accel read '
                     'straight off the Crazyflie over USB, in its own thread) for '
                     'closed-loop yaw.',
+    )
+    declare_vesc_transport = DeclareLaunchArgument(
+        'vesc_transport',
+        default_value='can',
+        description='VESC link: "can" (SocketCAN can0, all three VESCs directly) or '
+                    '"serial" (USB /dev/vesc0 to VESC 1, VESCs 2/3 via FORWARD_CAN).',
     )
     declare_rviz = DeclareLaunchArgument(
         'use_rviz',
@@ -90,6 +97,7 @@ def generate_launch_description():
         os.path.join(pkg, 'description', 'robochief.urdf.xacro'),
         ' use_mock_hardware:=', use_mock_hardware,
         ' use_crazyflie_imu:=', use_crazyflie_imu,
+        ' vesc_transport:=', vesc_transport,
     ]), value_type=str)
     robot_description = {'robot_description': robot_description_content}
 
@@ -279,6 +287,7 @@ def generate_launch_description():
     return LaunchDescription([
         declare_mock,
         declare_crazyflie_imu,
+        declare_vesc_transport,
         declare_rviz,
         declare_planner,
         declare_wp_follower,

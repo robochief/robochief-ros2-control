@@ -1,5 +1,8 @@
 #include "robochief_ros2_control/vesc_system_hardware.hpp"
 
+#include "robochief_ros2_control/vesc_serial_transport.hpp"
+#include "robochief_ros2_control/vesc_transport.hpp"
+
 #include <sys/mman.h>
 
 #include <chrono>
@@ -32,7 +35,14 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
     return it != info.hardware_parameters.end() ? it->second : def;
   };
 
+  transport_type_ = get_param("transport", "can");
+  if (transport_type_ != "can" && transport_type_ != "serial") {
+    RCLCPP_ERROR(rclcpp::get_logger("VescSystemHardware"),
+                 "transport must be \"can\" or \"serial\", got \"%s\"", transport_type_.c_str());
+    return hardware_interface::CallbackReturn::ERROR;
+  }
   can_interface_ = get_param("can_interface", "can0");
+  serial_device_ = get_param("serial_device", "/dev/vesc0");
   can_ids_[0] = static_cast<uint8_t>(std::stoul(get_param("can_id_w1", "1")));
   can_ids_[1] = static_cast<uint8_t>(std::stoul(get_param("can_id_w2", "2")));
   can_ids_[2] = static_cast<uint8_t>(std::stoul(get_param("can_id_w3", "3")));
@@ -45,9 +55,9 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
   command_timeout_ms_ = std::stoi(get_param("command_timeout_ms", "200"));
 
   RCLCPP_INFO(rclcpp::get_logger("VescSystemHardware"),
-              "Parameters: can_interface=%s can_ids=[%d,%d,%d] pole_pairs=%d "
+              "Parameters: transport=%s device=%s can_ids=[%d,%d,%d] pole_pairs=%d "
               "gear_ratio=%.3f use_tach=%d timeout_ms=%d",
-              can_interface_.c_str(), can_ids_[0], can_ids_[1], can_ids_[2],
+              transport_type_.c_str(), link_name().c_str(), can_ids_[0], can_ids_[1], can_ids_[2],
               pole_pairs_, gear_ratio_, use_tachometer_position_, command_timeout_ms_);
 
   hw_positions_.fill(0.0);
@@ -59,21 +69,36 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
 
 hardware_interface::CallbackReturn VescSystemHardware::on_configure(
   const rclcpp_lifecycle::State& /*previous_state*/) {
-  transport_ = std::make_unique<VescTransport>();
+  const auto timeout = std::chrono::milliseconds(command_timeout_ms_);
+  bool opened = false;
+  if (transport_type_ == "serial") {
+    auto t = std::make_unique<VescSerialTransport>();
+    VescSerialTransport::Config cfg;
+    cfg.device = serial_device_;
+    cfg.can_ids = can_ids_;
+    cfg.command_timeout = timeout;
+    opened = t->open(cfg);
+    transport_ = std::move(t);
+  } else {
+    auto t = std::make_unique<VescTransport>();
+    VescTransport::Config cfg;
+    cfg.interface = can_interface_;
+    cfg.can_ids = can_ids_;
+    cfg.command_timeout = timeout;
+    opened = t->open(cfg);
+    transport_ = std::move(t);
+  }
 
-  VescTransport::Config cfg;
-  cfg.interface = can_interface_;
-  cfg.can_ids = can_ids_;
-  cfg.command_timeout = std::chrono::milliseconds(command_timeout_ms_);
-
-  if (!transport_->open(cfg)) {
+  if (!opened) {
     RCLCPP_ERROR(rclcpp::get_logger("VescSystemHardware"),
-                 "Failed to open VESC transport on %s", can_interface_.c_str());
+                 "Failed to open VESC %s transport on %s", transport_type_.c_str(),
+                 link_name().c_str());
     return hardware_interface::CallbackReturn::ERROR;
   }
 
   RCLCPP_INFO(rclcpp::get_logger("VescSystemHardware"),
-              "VESC transport opened on %s", can_interface_.c_str());
+              "VESC %s transport opened on %s", transport_type_.c_str(),
+              link_name().c_str());
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 

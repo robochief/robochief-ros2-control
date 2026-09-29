@@ -3,6 +3,7 @@
 
   <xacro:arg name="use_mock_hardware" default="false"/>
   <xacro:arg name="use_crazyflie_imu" default="false"/>
+  <xacro:arg name="vesc_transport" default="can"/>
   <xacro:include filename="$(find robochief_ros2_control)/description/robochief.ros2_control.xacro"/>
 
   <!-- Base link: cylinder 0.33 m diameter, 0.1 m height -->
@@ -80,6 +81,7 @@
   </joint>
 
   <xacro:robochief_ros2_control use_mock_hardware="$(arg use_mock_hardware)"
-                                use_crazyflie_imu="$(arg use_crazyflie_imu)"/>
+                                use_crazyflie_imu="$(arg use_crazyflie_imu)"
+                                vesc_transport="$(arg vesc_transport)"/>
 
 </robot>

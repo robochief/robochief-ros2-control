@@ -2,7 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <xacro:macro name="robochief_ros2_control"
-               params="use_mock_hardware:=false use_crazyflie_imu:=false">
+               params="use_mock_hardware:=false use_crazyflie_imu:=false vesc_transport:=can">
     <ros2_control name="Robochief" type="system">
       <hardware>
         <xacro:if value="${use_mock_hardware}">
@@ -11,9 +11,14 @@
         </xacro:if>
         <xacro:unless value="${use_mock_hardware}">
           <plugin>robochief_ros2_control/VescSystemHardware</plugin>
-          <!-- SocketCAN interface the VESCs are on; must be up at 1 Mbit/s
-               (udev/80-can.rules does that at plug-in). -->
+          <!-- transport: "can" = SocketCAN straight to all three VESCs (default;
+               can0 must be up at 1 Mbit/s, udev/80-can.rules does that at
+               plug-in). "serial" = the pre-SocketCAN USB path: VESC 1 over
+               /dev/vesc0, VESCs 2/3 via FORWARD_CAN; kept for A/B tests.
+               Only the named device's transport is opened. -->
+          <param name="transport">${vesc_transport}</param>
           <param name="can_interface">can0</param>
+          <param name="serial_device">/dev/vesc0</param>
           <param name="can_id_w1">1</param>
           <param name="can_id_w2">2</param>
           <param name="can_id_w3">3</param>
