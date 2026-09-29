@@ -159,7 +159,10 @@ def generate_launch_description():
         condition=IfCondition(use_joy),
         parameters=[{
             'device_id': 0,           # /dev/input/js0
-            'deadzone': 0.05,
+            # rc99's pad rests its yaw stick at -0.06..-0.09, which 0.05 let
+            # through as a constant -0.03..-0.08 rad/s turn that the yaw loop
+            # faithfully tracked (rosbag2_2026_09_29-16_14_18 / -16_40_36).
+            'deadzone': 0.12,
             'autorepeat_rate': 20.0,  # keep publishing so teleop does not time out
         }],
     )
