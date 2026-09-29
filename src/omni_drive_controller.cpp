@@ -67,6 +67,7 @@ controller_interface::CallbackReturn OmniDriveController::on_init() {
   auto_declare<double>("yaw_filter_hz", 0.0);
   auto_declare<double>("i_clamp", 5.0);
   auto_declare<double>("yaw_deadband", 0.05);
+  auto_declare<double>("i_leak_tau", 0.0);  // s; 0 = integral frozen inside the deadband
   auto_declare<double>("imu_timeout", 0.01);
   auto_declare<std::vector<double>>("pid_vx",   std::vector<double>{0.0, 0.0, 0.0});
   auto_declare<std::vector<double>>("pid_vy",   std::vector<double>{0.0, 0.0, 0.0});
@@ -128,6 +129,7 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
     yaw_measurement_filter_.set_cutoff(node->get_parameter("yaw_filter_hz").as_double());
     i_clamp_        = node->get_parameter("i_clamp").as_double();
     yaw_deadband_   = node->get_parameter("yaw_deadband").as_double();
+    i_leak_tau_     = node->get_parameter("i_leak_tau").as_double();
     imu_timeout_    = node->get_parameter("imu_timeout").as_double();
     pid_vx_gains_   = node->get_parameter("pid_vx").as_double_array();
     pid_vy_gains_   = node->get_parameter("pid_vy").as_double_array();
@@ -209,6 +211,7 @@ void OmniDriveController::apply_pid_gains() {
     if (v.size() >= 3) { g.kp = v[0]; g.ki = v[1]; g.kd = v[2]; }
     g.i_clamp = i_clamp_;
     g.deadband = yaw_deadband_;
+    g.i_leak_tau = i_leak_tau_;
     return g;
   };
   velocity_controller_.set_gains(to_gains(pid_vx_gains_), to_gains(pid_vy_gains_),
@@ -243,6 +246,7 @@ rcl_interfaces::msg::SetParametersResult OmniDriveController::on_set_parameters(
     else if (name == "yaw_filter_hz") yaw_measurement_filter_.set_cutoff(p.as_double());
     else if (name == "i_clamp") i_clamp_ = p.as_double();
     else if (name == "yaw_deadband") yaw_deadband_ = p.as_double();
+    else if (name == "i_leak_tau") i_leak_tau_ = p.as_double();
     else if (name == "imu_timeout") imu_timeout_ = p.as_double();
     else if (name == "pid_vx") pid_vx_gains_ = p.as_double_array();
     else if (name == "pid_vy") pid_vy_gains_ = p.as_double_array();
