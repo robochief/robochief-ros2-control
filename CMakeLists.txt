@@ -28,6 +28,8 @@ pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
 add_library(robochief_ros2_control SHARED
   src/vesc_packet.cpp
   src/vesc_transport.cpp
+  src/vesc_serial_packet.cpp
+  src/vesc_serial_transport.cpp
   src/vesc_system_hardware.cpp
   src/omni_kinematics.cpp
   src/odometry.cpp

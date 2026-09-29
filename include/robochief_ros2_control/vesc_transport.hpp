@@ -7,6 +7,7 @@
 #include <string>
 #include <thread>
 
+#include "robochief_ros2_control/vesc_link.hpp"
 #include "robochief_ros2_control/vesc_packet.hpp"
 
 namespace robochief_ros2_control {
@@ -14,7 +15,7 @@ namespace robochief_ros2_control {
 /// Talks to the three VESCs directly on a SocketCAN interface: SET_RPM is
 /// one CAN frame per wheel, and telemetry is a GET_VALUES_SELECTIVE
 /// round-robin run by an RX thread, one request in flight at a time.
-class VescTransport {
+class VescTransport : public VescLink {
 public:
   struct Config {
     std::string interface = "can0";
@@ -23,22 +24,22 @@ public:
   };
 
   VescTransport();
-  ~VescTransport();
+  ~VescTransport() override;
 
   bool open(const Config& cfg);
-  void close();
+  void close() override;
   bool is_open() const;
 
   /// Non-blocking. Sends SET_RPM to wheel vesc_index (0-2).
-  void set_rpm(size_t vesc_index, int32_t erpm);
+  void set_rpm(size_t vesc_index, int32_t erpm) override;
 
   /// Thread-safe snapshot of latest cached telemetry.
-  vesc::Values latest(size_t vesc_index) const;
+  vesc::Values latest(size_t vesc_index) const override;
 
   /// CLOCK_MONOTONIC timestamp (ns) of the last telemetry update for vesc_index.
   /// Lets a caller (odometry, slip estimation, ...) tell how stale a cached
   /// reading is instead of assuming it's as fresh as the control tick that read it.
-  int64_t last_update_ns(size_t vesc_index) const;
+  int64_t last_update_ns(size_t vesc_index) const override;
 
 private:
   void rx_thread_fn();

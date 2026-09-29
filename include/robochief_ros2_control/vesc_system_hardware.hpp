@@ -9,7 +9,7 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
-#include "robochief_ros2_control/vesc_transport.hpp"
+#include "robochief_ros2_control/vesc_link.hpp"
 
 namespace robochief_ros2_control {
 
@@ -39,9 +39,12 @@ public:
     const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
 private:
-  std::unique_ptr<VescTransport> transport_;
+  std::unique_ptr<VescLink> transport_;
 
+  // "can" (SocketCAN, default) or "serial" (USB to VESC 1 + FORWARD_CAN).
+  std::string transport_type_{"can"};
   std::string can_interface_;
+  std::string serial_device_;
   std::array<uint8_t, 3> can_ids_{1, 2, 3};
   int pole_pairs_{2};
   double gear_ratio_{4.3};
@@ -68,6 +71,9 @@ private:
   std::array<double, 3> hw_telem_stamp_{};
   double hw_write_us_{0.0};
 
+  const std::string& link_name() const {
+    return transport_type_ == "serial" ? serial_device_ : can_interface_;
+  }
   double erpm_to_rads(float erpm) const;
   int32_t rads_to_erpm(double rads) const;
 };
