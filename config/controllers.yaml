@@ -56,6 +56,15 @@ omni_drive_controller:
     base_radius: 0.165
     wheel_angles_deg: [0.0, 120.0, 240.0]
     cmd_vel_timeout: 0.5
+    # Command acceleration limits (0 = off), live-settable. Linear: rc99's
+    # body acceleration (Crazyflie accel-x) plateaus at ~3.6-4.5 m/s^2 no
+    # matter how hard the wheels spin up; it tracks wheel-implied accel 1:1 to
+    # ~3 m/s^2, 0.90 at 3-4, 0.81 at 4-5, then collapses (teleop steps asked
+    # for up to ~39). 3.0 sits just under slip onset. Angular: off -- the
+    # closed-loop bag can't separate the yaw traction limit from the PID's
+    # own correction; measure open-loop first. See yaw-tune/00-baseline.
+    max_linear_accel: 3.0
+    max_angular_accel: 0.0
     use_stamped_vel: false
     publish_odom: true
     publish_tf: true
