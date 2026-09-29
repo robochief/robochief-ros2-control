@@ -76,17 +76,23 @@ omni_drive_controller:
     # Closed-loop yaw via the Crazyflie's gyro-z (needs use_crazyflie_imu:=true
     # at launch -- the interface is claimed at configure time, see the header
     # comment in omni_drive_controller.hpp for why this can't be a live flag).
-    # Conservative first-activation guess, NOT tuned on this loop yet: P only,
-    # I=0. mp1-passthrough's SAFETY INCIDENT (2026-09-15) came from integral
-    # windup off the gyro's steady-state bias with no deadband -- do not raise
-    # ki above 0 without also setting yaw_deadband comfortably above the
-    # measured at-rest gyro.z noise band (~+-0.02 rad/s per test_imu.py on
-    # rc99, 2026-09-21). Before trusting this while driving: activate with the
-    # robot disarmed/off the ground and confirm /joint_states stays at rest.
+    # Gains and gyro filter from the bare-metal firmware's ELRS variant
+    # (robochief-matlab-controller, elrs-estimator branch), which holds yaw
+    # rate at speed: PID Gier kp 5.5 / ki 10 / kd 0.02 (Hold_Latch defaults,
+    # parallel form, derivative on error), fed by a bias-corrected gyro
+    # low-passed at 3 Hz. Differences here: we add the setpoint as feedforward
+    # (+1 on setpoint steps, same disturbance rejection), run at 200 Hz not
+    # 500, and keep a deadband instead of estimating the gyro bias.
+    # mp1-passthrough's SAFETY INCIDENT (2026-09-15) came from integral
+    # windup off the gyro's steady-state bias with no deadband -- keep
+    # yaw_deadband comfortably above the at-rest gyro.z noise (~+-0.004 rad/s
+    # on rc99) while ki > 0. i_clamp 2.0 rad/s bounds what a slide can wind up
+    # (ELRS runs effectively unclamped). Before driving: activate with the
+    # robot off the ground and confirm /joint_states stays at rest.
     closed_loop_yaw: true
     gyro_z_sign: 1.0
-    yaw_filter_hz: 0.0   # off -- gyro.z is already filtered at the firmware source
-    i_clamp: 5.0
+    yaw_filter_hz: 3.0
+    i_clamp: 2.0
     yaw_deadband: 0.02
     # Oldest IMU sample (by imu/stamp) the yaw loop will act on. Older -- the
     # bridge died, the Crazyflie is unplugged -- and the loop drops to
@@ -94,4 +100,4 @@ omni_drive_controller:
     imu_timeout: 0.01
     pid_vx:   [0.0, 0.0, 0.0]
     pid_vy:   [0.0, 0.0, 0.0]
-    pid_vyaw: [1.0, 0.0, 0.0]
+    pid_vyaw: [5.5, 10.0, 0.02]
