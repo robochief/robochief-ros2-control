@@ -1,18 +1,30 @@
 #include "robochief_ros2_control/vesc_transport.hpp"
 
 #include <errno.h>
-#include <fcntl.h>
+#include <linux/can.h>
+#include <linux/can/raw.h>
+#include <net/if.h>
 #include <poll.h>
-#include <termios.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <deque>
 
 namespace robochief_ros2_control {
+
+// Our node id on the VESC bus: the destination of every telemetry reply, so
+// it must not be any VESC's controller id.
+constexpr uint8_t kHostId = 100;
+
+// A telemetry request is abandoned if its reply has not arrived within this
+// long, and the round-robin moves on -- this is purely how long a DEAD wheel
+// may hold up the other two. Measured on rc99 (2026-09-29): 1.0 ms median,
+// 1.08 ms p99, 1.16 ms worst round trip, so 5 ms never abandons a healthy one.
+constexpr int64_t kTelemTimeoutNs = 5000000LL;
 
 static int64_t now_ns() {
   struct timespec ts;
@@ -21,7 +33,6 @@ static int64_t now_ns() {
 }
 
 VescTransport::VescTransport() {
-  for (auto& c : rx_counts_) c.store(0);
   for (auto& t : last_update_ns_) t.store(0);
   last_cmd_ns_.store(0);
 }
@@ -33,40 +44,33 @@ VescTransport::~VescTransport() {
 bool VescTransport::open(const Config& cfg) {
   cfg_ = cfg;
 
-  fd_ = ::open(cfg_.device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+  fd_ = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
   if (fd_ < 0) {
-    fprintf(stderr, "[VescTransport] Failed to open %s: %s\n",
-            cfg_.device.c_str(), strerror(errno));
+    fprintf(stderr, "[VescTransport] socket: %s\n", strerror(errno));
     return false;
   }
 
-  // Set to blocking mode
-  int flags = fcntl(fd_, F_GETFL, 0);
-  fcntl(fd_, F_SETFL, flags & ~O_NONBLOCK);
-
-  struct termios tty;
-  if (tcgetattr(fd_, &tty) != 0) {
-    fprintf(stderr, "[VescTransport] tcgetattr failed: %s\n", strerror(errno));
+  struct ifreq ifr {};
+  std::strncpy(ifr.ifr_name, cfg_.interface.c_str(), IFNAMSIZ - 1);
+  struct sockaddr_can addr {};
+  addr.can_family = AF_CAN;
+  const bool found = ioctl(fd_, SIOCGIFINDEX, &ifr) == 0;
+  addr.can_ifindex = ifr.ifr_ifindex;
+  if (!found || bind(fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+    fprintf(stderr, "[VescTransport] Failed to open %s: %s (is it up at 1 Mbit/s?)\n",
+            cfg_.interface.c_str(), strerror(errno));
     ::close(fd_);
     fd_ = -1;
     return false;
   }
 
-  cfmakeraw(&tty);
-  cfsetispeed(&tty, B115200);
-  cfsetospeed(&tty, B115200);
-  // read() never waits: the RX thread waits in poll() instead, with a
-  // deadline tied to the pending request. VTIME cannot do that -- its unit is
-  // 0.1 s, and while read() sat in it the telemetry timeout could not fire.
-  tty.c_cc[VMIN]  = 0;
-  tty.c_cc[VTIME] = 0;
-
-  if (tcsetattr(fd_, TCSANOW, &tty) != 0) {
-    fprintf(stderr, "[VescTransport] tcsetattr failed: %s\n", strerror(errno));
-    ::close(fd_);
-    fd_ = -1;
-    return false;
-  }
+  // Only frames addressed to us (extended id, low byte == kHostId). This
+  // drops the VESCs' periodic status broadcasts, which would otherwise wake
+  // the RX thread ~1500 times a second for nothing.
+  struct can_filter filter;
+  filter.can_id = kHostId | CAN_EFF_FLAG;
+  filter.can_mask = 0xFF | CAN_EFF_FLAG | CAN_RTR_FLAG;
+  setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FILTER, &filter, sizeof(filter));
 
   last_cmd_ns_.store(now_ns());
   running_.store(true);
@@ -92,16 +96,7 @@ bool VescTransport::is_open() const {
 void VescTransport::set_rpm(size_t vesc_index, int32_t erpm) {
   if (vesc_index >= 3) return;
   last_cmd_ns_.store(now_ns());
-
-  auto rpm_payload = vesc::make_set_rpm(erpm);
-  std::vector<uint8_t> wire;
-  if (vesc_index == 0) {
-    wire = vesc::frame(rpm_payload);
-  } else {
-    wire = vesc::frame(
-        vesc::wrap_forward_can(cfg_.can_ids[vesc_index], rpm_payload));
-  }
-  send_bytes(wire);
+  send_rpm(vesc_index, erpm);
 }
 
 vesc::Values VescTransport::latest(size_t vesc_index) const {
@@ -109,188 +104,115 @@ vesc::Values VescTransport::latest(size_t vesc_index) const {
   return cached_values_[vesc_index < 3 ? vesc_index : 0];
 }
 
-uint64_t VescTransport::rx_count(size_t vesc_index) const {
-  return rx_counts_[vesc_index < 3 ? vesc_index : 0].load();
-}
-
 int64_t VescTransport::last_update_ns(size_t vesc_index) const {
   return last_update_ns_[vesc_index < 3 ? vesc_index : 0].load();
 }
 
-void VescTransport::send_bytes(const std::vector<uint8_t>& bytes) {
+void VescTransport::send_frame(vesc::CanId cmd, uint8_t dest, const uint8_t* data,
+                               uint8_t len) {
+  struct can_frame f {};
+  f.can_id = (static_cast<uint32_t>(cmd) << 8 | dest) | CAN_EFF_FLAG;
+  f.can_dlc = len;
+  std::memcpy(f.data, data, len);
+
   std::lock_guard<std::mutex> lock(tx_mutex_);
-  size_t written = 0;
-  while (written < bytes.size()) {
-    ssize_t n = write(fd_, bytes.data() + written, bytes.size() - written);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      fprintf(stderr, "[VescTransport] write error: %s\n", strerror(errno));
-      break;
-    }
-    written += static_cast<size_t>(n);
+  if (write(fd_, &f, sizeof(f)) == static_cast<ssize_t>(sizeof(f))) {
+    if (tx_error_logged_) fprintf(stderr, "[VescTransport] CAN transmit recovered\n");
+    tx_error_logged_ = false;
+  } else if (!tx_error_logged_) {
+    // Typically ENOBUFS: nothing acks our frames (bus unplugged or down), so
+    // the TX queue fills. Logged once per outage, not once per frame.
+    fprintf(stderr, "[VescTransport] CAN transmit failed: %s\n", strerror(errno));
+    tx_error_logged_ = true;
   }
+}
+
+void VescTransport::send_rpm(size_t vesc_index, int32_t erpm) {
+  const uint32_t v = static_cast<uint32_t>(erpm);
+  const uint8_t d[4] = {static_cast<uint8_t>(v >> 24), static_cast<uint8_t>(v >> 16),
+                        static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+  send_frame(vesc::CanId::SET_RPM, cfg_.can_ids[vesc_index], d, 4);
 }
 
 void VescTransport::request_telemetry(size_t vesc_index) {
-  auto gv = vesc::make_get_values();
-  std::vector<uint8_t> wire;
-  if (vesc_index == 0) {
-    wire = vesc::frame(gv);
-  } else {
-    wire = vesc::frame(vesc::wrap_forward_can(cfg_.can_ids[vesc_index], gv));
-  }
-  send_bytes(wire);
-}
-
-void VescTransport::send_zero_all() {
-  for (size_t i = 0; i < 3; ++i) {
-    auto payload = vesc::make_set_rpm(0);
-    std::vector<uint8_t> wire;
-    if (i == 0) {
-      wire = vesc::frame(payload);
-    } else {
-      wire = vesc::frame(vesc::wrap_forward_can(cfg_.can_ids[i], payload));
-    }
-    send_bytes(wire);
-  }
+  // [reply-to id][send mode 0: process and reply][COMM payload]
+  const auto payload = vesc::make_get_values_selective();
+  uint8_t d[8] = {kHostId, 0};
+  std::copy(payload.begin(), payload.end(), d + 2);
+  send_frame(vesc::CanId::PROCESS_SHORT_BUFFER, cfg_.can_ids[vesc_index], d,
+             static_cast<uint8_t>(2 + payload.size()));
 }
 
 void VescTransport::rx_thread_fn() {
-  std::vector<uint8_t> rx_buf;
-  rx_buf.reserve(1024);
+  const int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
 
-  uint8_t read_buf[256];
+  vesc::CanRxBuffer rx;
+  std::vector<uint8_t> payload;
 
-  int64_t timeout_ns = cfg_.command_timeout.count() * 1000000LL;
-  // A GET_VALUES request is abandoned if its reply has not arrived within
-  // this long, and the round-robin moves on. Since replies are attributed by
-  // controller_id (below), abandoning one that is merely slow no longer
-  // misattributes it -- it is still credited to the right wheel when it
-  // lands -- so this is purely how long a DEAD wheel may hold up the other
-  // two. 20 ms is ~4x the worst healthy round trip measured with one request
-  // in flight (~5.4 ms), so healthy replies are never abandoned.
-  constexpr int64_t kTelemTimeoutNs = 20000000LL;
-  // Requests in flight at once. One: the reply to read next always belongs
-  // to the only outstanding request, so attribution cannot desync.
-  //
-  // Why not pipeline (this was 2, with a 5 ms timeout). Measured on rc07,
-  // 2026-09-28, from vesc/telemetry_stamp_N in the running stack:
-  //   2 in flight, 5 ms timeout :  17-29 Hz/wheel, ~150 gaps per 20 s, nearly
-  //                                all exactly ~100 ms, worst 324 ms
-  //   2 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms
-  //   1 in flight, 5 ms timeout : 190 Hz/wheel, 0 gaps > 20 ms
-  //   1 in flight, 50 ms timeout: 190 Hz/wheel, 0 gaps > 20 ms
-  //   1 in flight, 20 ms timeout, poll() wait, controller_id attribution
-  //   (this):                      190 Hz/wheel healthy, 0 gaps > 20 ms;
-  //                                with wheel 3 pointed at an unused CAN id
-  //                                (a dead VESC), wheels 1+2 hold 43.8 Hz,
-  //                                where the VTIME read left them at 9.7 Hz
-  // With 2 in flight a CAN-forwarded reply round-trips in ~5.2 ms median, so
-  // the 5 ms timeout abandoned about half of them while they were still
-  // arriving; each late reply was then credited to the next request, the
-  // pending queue desynced, and the thread ended up waiting on a reply that
-  // was never coming -- inside a read() that VTIME lets block for 100 ms,
-  // before the timeout check below ever runs. Pipelining also bought nothing
-  // when it worked: the per-wheel cost is serialized inside the master VESC's
-  // CAN forwarding (USB-direct ~0.5 ms, CAN-forwarded ~2.7 ms round trip), not
-  // in our request scheduling.
-  //
-  // The VESC itself is not the problem: a standalone test interleaving
-  // SET_RPM x3 at 200 Hz with the GET_VALUES round-robin lost 0 replies.
-  // An earlier note here described CAN telemetry going dead for ~1 s after
-  // hammering the USB-direct wheel; on rc07 that did not reproduce when the
-  // port was reopened between runs, so it may be state carried on the open
-  // fd rather than inside the VESC. Unconfirmed either way.
-  constexpr size_t kMaxInFlight = 1;
-
-  // Attribution. The GET_VALUES reply carries the sending VESC's
-  // controller_id, so a reply is credited to the wheel whose CAN id matches
-  // it, and retires that wheel's outstanding request wherever it sits in the
-  // queue. This makes attribution independent of timing: a reply that shows
-  // up after its request was abandoned still lands on the right wheel. (An
-  // earlier version assumed replies carried no sender id and matched them by
-  // arrival order; that is what let a late reply corrupt every attribution
-  // after it.) Only a payload too short to include the id -- older firmware
-  // -- falls back to arrival order. A reply from an id that is not one of our
-  // three wheels is dropped rather than guessed at.
-  std::deque<PendingRequest> pending;
+  // One request in flight: replies are reassembled from several frames into
+  // one buffer, and two VESCs replying at once would interleave in it. Tried
+  // giving each wheel its own reply-to id to run all three in parallel: the
+  // lowest id wins CAN arbitration every time, so wheel 1 took ~400 Hz and
+  // starved wheels 2 and 3 to 3-90 Hz, with timeouts and corrupted replies.
+  bool pending = false;
+  size_t pending_wheel = 0;
+  int64_t sent_ns = 0;
   size_t next_wheel = 0;
 
   while (running_.load()) {
-    // Wait for bytes, but never past the oldest request's deadline, so the
-    // timeout below fires on time. Capped at 10 ms so the command watchdog
-    // still gets checked regularly.
+    // Wait for a frame, but never past the pending request's deadline, so
+    // the timeout below fires on time. Capped at 10 ms so the command
+    // watchdog still gets checked regularly.
     int wait_ms = 10;
-    if (!pending.empty()) {
-      const int64_t left_ns = pending.front().sent_ns + kTelemTimeoutNs - now_ns();
+    if (pending) {
+      const int64_t left_ns = sent_ns + kTelemTimeoutNs - now_ns();
       wait_ms = static_cast<int>(std::clamp<int64_t>((left_ns + 999999) / 1000000, 0, 10));
     }
     struct pollfd pfd = {fd_, POLLIN, 0};
     if (::poll(&pfd, 1, wait_ms) > 0) {
-      if (pfd.revents & POLLIN) {
-        ssize_t n = read(fd_, read_buf, sizeof(read_buf));
-        if (n > 0) {
-          rx_buf.insert(rx_buf.end(), read_buf, read_buf + n);
+      struct can_frame f;
+      if ((pfd.revents & POLLIN) && read(fd_, &f, sizeof(f)) == sizeof(f)) {
+        uint8_t sender = 0;
+        vesc::Values vals;
+        const auto cmd = static_cast<vesc::CanId>((f.can_id & CAN_EFF_MASK) >> 8);
+        if (rx.feed(cmd, f.data, f.can_dlc, payload, sender) &&
+            vesc::parse_get_values_selective(payload, vals)) {
+          const int64_t rx_ns = now_ns();
+          for (size_t k = 0; k < 3; ++k) {
+            if (cfg_.can_ids[k] != sender) continue;
+            {
+              std::lock_guard<std::mutex> lock(values_mutex_);
+              cached_values_[k] = vals;
+            }
+            last_update_ns_[k].store(rx_ns);
+            if (pending && pending_wheel == k) pending = false;
+          }
         }
-      } else {
-        // POLLERR/POLLHUP: the device went away. poll() would return
+      } else if (!(pfd.revents & POLLIN)) {
+        // POLLERR: the interface went down. poll() would return
         // immediately forever, so back off instead of spinning a core.
         usleep(10000);
       }
     }
 
-    // Parse complete frames
-    auto payloads = vesc::defragment(rx_buf);
-    for (auto& payload : payloads) {
-      if (payload.empty()) continue;
-      vesc::Values vals;
-      if (!vesc::parse_get_values(payload, vals)) continue;
-
-      int wheel_i = -1;
-      if (vals.controller_id >= 0) {
-        for (size_t k = 0; k < 3; ++k) {
-          if (cfg_.can_ids[k] == vals.controller_id) wheel_i = static_cast<int>(k);
-        }
-        if (wheel_i < 0) continue;  // not one of ours
-      } else if (!pending.empty()) {
-        wheel_i = static_cast<int>(pending.front().wheel);  // legacy fallback
-      } else {
-        continue;
-      }
-      const size_t wheel = static_cast<size_t>(wheel_i);
-      for (auto it = pending.begin(); it != pending.end(); ++it) {
-        if (it->wheel == wheel) { pending.erase(it); break; }
-      }
-      const int64_t rx_ns = now_ns();
-      {
-        std::lock_guard<std::mutex> lock(values_mutex_);
-        cached_values_[wheel] = vals;
-      }
-      rx_counts_[wheel].fetch_add(1);
-      last_update_ns_[wheel].store(rx_ns);
-    }
-
-    int64_t now = now_ns();
+    const int64_t now = now_ns();
 
     // Watchdog
-    int64_t last_cmd = last_cmd_ns_.load();
+    const int64_t last_cmd = last_cmd_ns_.load();
     if (last_cmd > 0 && (now - last_cmd) > timeout_ns) {
       fprintf(stderr, "[VescTransport] Command timeout - sending zero RPM to all VESCs\n");
-      send_zero_all();
+      for (size_t i = 0; i < 3; ++i) send_rpm(i, 0);
       last_cmd_ns_.store(now);
     }
 
-    // Drop the oldest in-flight request if its reply never showed -- a dead
-    // or slow VESC must not stall the round-robin for the other two.
-    if (!pending.empty() && (now - pending.front().sent_ns) > kTelemTimeoutNs) {
-      pending.pop_front();
-    }
+    // A dead or slow VESC must not stall the round-robin for the other two.
+    if (pending && (now - sent_ns) > kTelemTimeoutNs) pending = false;
 
-    // Keep the pipe full: top up to kMaxInFlight rather than waiting for the
-    // last reply before sending the next request.
-    while (pending.size() < kMaxInFlight) {
+    if (!pending) {
       request_telemetry(next_wheel);
-      pending.push_back({next_wheel, now});
+      pending = true;
+      pending_wheel = next_wheel;
+      sent_ns = now;
       next_wheel = (next_wheel + 1) % 3;
     }
   }

@@ -1,0 +1,7 @@
+# Bring the VESC CAN bus up at 1 Mbit/s (the VESCs' configured CAN baud)
+# whenever the USB-CAN adapter (TB-MKSCAN-Pro, gs_usb driver) appears.
+# Install:
+#   sudo cp 80-can.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="net", ACTION=="add", KERNEL=="can0", \
+  RUN+="/usr/sbin/ip link set can0 up type can bitrate 1000000"

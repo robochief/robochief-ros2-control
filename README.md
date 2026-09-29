@@ -18,7 +18,7 @@ Three omni wheels at 120° spacing:
 - Wheel 2 at **120°** (rear-left)
 - Wheel 3 at **240°** (rear-right)
 
-Angles measured counter-clockwise from the robot's +x axis (REP-103 convention). VESC #1 is the USB master; VESCs #2 and #3 are CAN slaves reached via `COMM_FORWARD_CAN`.
+Angles measured counter-clockwise from the robot's +x axis (REP-103 convention). All three VESCs sit on one CAN bus (1 Mbit/s, ids 1/2/3), which the host joins through a USB-CAN adapter (TB-MKSCAN-Pro, `gs_usb` driver) as SocketCAN `can0`. `SET_RPM` is one CAN frame per wheel; telemetry is a `GET_VALUES_SELECTIVE` round-robin (current, rpm, V_in, tachometer, controller id), ~333 Hz per wheel at ~1 ms round trip.
 
 ---
 
@@ -72,30 +72,20 @@ colcon test-result --all
 
 ---
 
-## 5. udev Rule Installation
+## 5. CAN Interface Setup
 
-The VESC appears as `/dev/ttyACM0`. The udev rule creates a stable symlink `/dev/vesc0` bound to the VESC's USB serial number.
+The adapter shows up as `can0`. It must be up at the VESCs' CAN baud, 1 Mbit/s — at any other rate it sees only error frames and goes error-passive. The udev rule does this every time the adapter is plugged in:
 
 ```bash
-# Find the VESC serial number
-udevadm info -a -n /dev/ttyACM0 | grep serial
-
-# Edit the rule file and replace <FILL_IN> with your serial number
-nano src/robochief-ros2-control/udev/99-vesc.rules
-
-# Install the rule
-sudo cp src/robochief-ros2-control/udev/99-vesc.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
-
-# Replug the USB cable and verify
-ls -la /dev/vesc0
+sudo cp src/robochief-ros2-control/udev/80-can.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+# replug the adapter, then:
+ip -details link show can0    # state UP, bitrate 1000000, ERROR-ACTIVE
 ```
 
-Add your user to the `dialout` group if needed:
-```bash
-sudo usermod -aG dialout $USER
-# Log out and back in for the group change to take effect
-```
+By hand: `sudo ip link set can0 up type can bitrate 1000000`. The `gs_usb` driver cannot auto-restart from bus-off; if `can0` reports `BUS-OFF`, take it down and up again.
+
+`udev/99-vesc.rules` (`/dev/vesc0`) is only needed for the USB diagnostic scripts (`motor_check.py`, `telemetry_rate_test.py`), with a USB cable to a VESC.
 
 ---
 
@@ -135,7 +125,7 @@ sudo setcap cap_sys_nice+ep $(which ros2_control_node)
 
 1. Confirm all three VESCs respond to VESC Tool individually before going to ROS.
 2. Set CAN IDs 1/2/3 and CAN baud 1 Mbps in VESC Tool. Confirm CAN scan from VESC #1 sees the others.
-3. Install udev rule, replug USB, confirm `/dev/vesc0` appears.
+3. Install `udev/80-can.rules`, replug the USB-CAN adapter, confirm `can0` is UP at 1 Mbit/s.
 4. `colcon build && colcon test` — all tests pass.
 5. Launch bringup, then `ros2 control list_hardware_interfaces` — three velocity command interfaces; state interfaces are position + velocity per wheel (6), `battery/voltage|current` (2) and `vesc/telemetry_stamp_1..3` + `vesc/write_us` (4), plus seven `imu/*` with `use_crazyflie_imu:=true`.
 6. **Verify `pole_pairs × gear_ratio` with a tachometer**, robot lifted — see [§8](#verifying-pole_pairs--gear_ratio-with-a-tachometer). Do not skip this: a wrong value is invisible from ROS.
