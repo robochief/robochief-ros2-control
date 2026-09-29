@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -72,6 +73,16 @@ private:
 
   OmniGeometry geometry_;
   Odometry odometry_;
+
+  // Acceleration limit on the incoming command (m/s^2 for translation as a
+  // vector, rad/s^2 for yaw; <= 0 = off). Teleop sends velocity steps, and a
+  // step asks the wheels for more torque than traction allows: the wheels
+  // slip and the robot yaws faster than the yaw loop can correct. Live-
+  // settable (atomics, read by the RT thread). ramped_cmd_ is the limited
+  // command from the previous tick (RT thread only).
+  std::atomic<double> max_linear_accel_{0.0};
+  std::atomic<double> max_angular_accel_{0.0};
+  Twist2D ramped_cmd_{};
 
   // Closed-loop yaw. When closed_loop_yaw_ is on, the yaw axis is driven by
   // PID against the IMU gyro-z reported by the hardware (whichever hardware

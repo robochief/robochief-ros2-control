@@ -1,5 +1,6 @@
 #include "robochief_ros2_control/omni_kinematics.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -97,6 +98,24 @@ Twist2D forward_kinematics(const OmniGeometry& g, const std::array<double, 3>& w
     t.wz += pinv[2 * 3 + j] * rw;
   }
   return t;
+}
+
+Twist2D limit_acceleration(const Twist2D& current, const Twist2D& target,
+                           double max_linear, double max_angular, double dt) {
+  Twist2D out = target;
+  if (max_linear > 0.0) {
+    const double dx = target.vx - current.vx, dy = target.vy - current.vy;
+    const double step = max_linear * dt, dv = std::hypot(dx, dy);
+    if (dv > step) {
+      out.vx = current.vx + dx * step / dv;
+      out.vy = current.vy + dy * step / dv;
+    }
+  }
+  if (max_angular > 0.0) {
+    const double step = max_angular * dt;
+    out.wz = current.wz + std::clamp(target.wz - current.wz, -step, step);
+  }
+  return out;
 }
 
 }  // namespace robochief_ros2_control

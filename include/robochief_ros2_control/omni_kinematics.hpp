@@ -27,4 +27,12 @@ std::array<double, 3> inverse_kinematics(const OmniGeometry& g, const Twist2D& t
 /// Invert flag is undone before computation.
 Twist2D forward_kinematics(const OmniGeometry& g, const std::array<double, 3>& w);
 
+/// Move `current` toward `target` by at most one tick's worth of
+/// acceleration. Translation is limited as a vector -- |dv| <= max_linear *
+/// dt, along the direction of the change -- so the path direction does not
+/// bend while ramping; yaw rate by |dwz| <= max_angular * dt. A limit <= 0
+/// disables that axis. Applies to deceleration too.
+Twist2D limit_acceleration(const Twist2D& current, const Twist2D& target,
+                           double max_linear, double max_angular, double dt);
+
 }  // namespace robochief_ros2_control
