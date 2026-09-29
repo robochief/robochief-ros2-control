@@ -178,3 +178,16 @@ TEST(VelocityController, integral_leak_cannot_wind_up_from_bias) {
   for (int i = 0; i < 6000; ++i) out = pid.step(0.0, -0.005, 0.005);
   EXPECT_DOUBLE_EQ(out, 0.0);
 }
+
+// reset_integral() is called every tick while the command is zero, so it must
+// not disturb the derivative: a reset of prev_error each tick would turn the D
+// term into kd/dt * error, an extra proportional gain.
+TEST(VelocityController, reset_integral_keeps_derivative_state) {
+  AxisPid a{PidGains{0.0, 10.0, 0.02, 0.0}}, b{PidGains{0.0, 10.0, 0.02, 0.0}};
+  a.step(0.0, 0.3, 0.005);
+  b.step(0.0, 0.3, 0.005);
+  a.reset_integral();
+  // Same error again: D is 0 for both; only b still carries the integral.
+  EXPECT_DOUBLE_EQ(a.step(0.0, 0.3, 0.005), 10.0 * -0.3 * 0.005);
+  EXPECT_DOUBLE_EQ(b.step(0.0, 0.3, 0.005), 10.0 * -0.3 * 0.010);
+}
