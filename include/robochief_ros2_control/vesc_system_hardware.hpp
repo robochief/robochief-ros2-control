@@ -41,8 +41,7 @@ public:
 private:
   std::unique_ptr<VescTransport> transport_;
 
-  std::string serial_device_;
-  uint32_t baud_{115200};
+  std::string can_interface_;
   std::array<uint8_t, 3> can_ids_{1, 2, 3};
   int pole_pairs_{2};
   double gear_ratio_{4.3};

@@ -32,8 +32,7 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
     return it != info.hardware_parameters.end() ? it->second : def;
   };
 
-  serial_device_ = get_param("serial_device", "/dev/vesc0");
-  baud_ = static_cast<uint32_t>(std::stoul(get_param("baud", "115200")));
+  can_interface_ = get_param("can_interface", "can0");
   can_ids_[0] = static_cast<uint8_t>(std::stoul(get_param("can_id_w1", "1")));
   can_ids_[1] = static_cast<uint8_t>(std::stoul(get_param("can_id_w2", "2")));
   can_ids_[2] = static_cast<uint8_t>(std::stoul(get_param("can_id_w3", "3")));
@@ -46,9 +45,9 @@ hardware_interface::CallbackReturn VescSystemHardware::on_init(
   command_timeout_ms_ = std::stoi(get_param("command_timeout_ms", "200"));
 
   RCLCPP_INFO(rclcpp::get_logger("VescSystemHardware"),
-              "Parameters: device=%s baud=%u can_ids=[%d,%d,%d] pole_pairs=%d "
+              "Parameters: can_interface=%s can_ids=[%d,%d,%d] pole_pairs=%d "
               "gear_ratio=%.3f use_tach=%d timeout_ms=%d",
-              serial_device_.c_str(), baud_, can_ids_[0], can_ids_[1], can_ids_[2],
+              can_interface_.c_str(), can_ids_[0], can_ids_[1], can_ids_[2],
               pole_pairs_, gear_ratio_, use_tachometer_position_, command_timeout_ms_);
 
   hw_positions_.fill(0.0);
@@ -63,19 +62,18 @@ hardware_interface::CallbackReturn VescSystemHardware::on_configure(
   transport_ = std::make_unique<VescTransport>();
 
   VescTransport::Config cfg;
-  cfg.device = serial_device_;
-  cfg.baud = baud_;
+  cfg.interface = can_interface_;
   cfg.can_ids = can_ids_;
   cfg.command_timeout = std::chrono::milliseconds(command_timeout_ms_);
 
   if (!transport_->open(cfg)) {
     RCLCPP_ERROR(rclcpp::get_logger("VescSystemHardware"),
-                 "Failed to open VESC transport on %s", serial_device_.c_str());
+                 "Failed to open VESC transport on %s", can_interface_.c_str());
     return hardware_interface::CallbackReturn::ERROR;
   }
 
   RCLCPP_INFO(rclcpp::get_logger("VescSystemHardware"),
-              "VESC transport opened on %s", serial_device_.c_str());
+              "VESC transport opened on %s", can_interface_.c_str());
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
