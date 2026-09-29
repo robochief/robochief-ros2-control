@@ -310,6 +310,15 @@ controller_interface::return_type OmniDriveController::update(
 
   const double dt_cmd = period.seconds();
 
+  // Integrators are released whenever the command is all zero: the operator
+  // let go of the deadman (teleop_twist_joy sends one zero twist, then goes
+  // silent until the timeout above), or is holding it with the sticks
+  // centred. An integral carried across that point is a correction for a
+  // manoeuvre that is over -- after a rotation it left rc99 creeping at
+  // standstill (rosbag2_2026_09_29-17_24_21). Only the integral: the
+  // derivative keeps its previous error, and P still holds zero rate.
+  const bool cmd_zero = body_cmd.vx == 0.0 && body_cmd.vy == 0.0 && body_cmd.wz == 0.0;
+
   // 1a. Acceleration limit. Everything downstream -- the yaw PID's setpoint
   //     and feedforward, the wheel commands -- sees the ramped command. A
   //     timed-out or zero command ramps down at the same rate.
@@ -330,6 +339,7 @@ controller_interface::return_type OmniDriveController::update(
     // from a non-RT executor thread. Held only for this block, not the whole
     // update() cycle.
     std::lock_guard<std::mutex> lock(tunable_mutex_);
+    if (cmd_zero) velocity_controller_.reset_integrals();
 
     // Staleness. imu/stamp is the bridge's receipt time on CLOCK_MONOTONIC,
     // the same clock steady_clock reads here (same host), so the difference

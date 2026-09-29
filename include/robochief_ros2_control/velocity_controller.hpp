@@ -71,6 +71,10 @@ public:
     prev_error_ = 0.0;
   }
 
+  /// Clears only the integral. Unlike reset(), safe to call every tick: the
+  /// derivative keeps its previous error, so it does not see a step from 0.
+  void reset_integral() { integral_ = 0.0; }
+
 private:
   PidGains g_;
   double integral_{0.0};
@@ -149,6 +153,12 @@ public:
     vx_.reset();
     vy_.reset();
     vyaw_.reset();
+  }
+
+  void reset_integrals() {
+    vx_.reset_integral();
+    vy_.reset_integral();
+    vyaw_.reset_integral();
   }
 
 private:
