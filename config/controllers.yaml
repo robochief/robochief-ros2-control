@@ -101,6 +101,12 @@ omni_drive_controller:
     yaw_filter_hz: 3.0
     i_clamp: 4.0
     yaw_deadband: 0.02
+    # Inside the deadband, drain the integral with this time constant instead
+    # of freezing it (0 = freeze). A frozen leftover from a rotation's
+    # overshoot made rc99 creep 5-9 deg after release at standstill
+    # (rosbag2_2026_09_29-17_24_21). Integrators are additionally cleared
+    # whenever the command is all zero (deadman released) -- not a parameter.
+    i_leak_tau: 0.3
     # Oldest IMU sample (by imu/stamp) the yaw loop will act on. Older -- the
     # bridge died, the Crazyflie is unplugged -- and the loop drops to
     # feedforward and logs it, instead of correcting against a frozen gyro.
