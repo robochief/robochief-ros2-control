@@ -63,10 +63,12 @@ omni_drive_controller:
     # for up to ~39). 3.0 (just under slip onset) felt sluggish: the ramp was
     # >0.5 m/s behind the stick 48% of the time in rosbag2_..._15_58_16. 5.0
     # lets launches run at the traction limit instead of the ramp's, while
-    # still cutting the wheel-spinning steps. Angular: off -- the
+    # still cutting the wheel-spinning steps. With the ELRS yaw gains the
+    # operator's best drive ran with the limit OFF (0.0), and that is the
+    # setting to keep (yaw-tune/03-operator-best). Angular: off -- the
     # closed-loop bag can't separate the yaw traction limit from the PID's
     # own correction; measure open-loop first. See yaw-tune/00-baseline.
-    max_linear_accel: 5.0
+    max_linear_accel: 0.0
     max_angular_accel: 0.0
     use_stamped_vel: false
     publish_odom: true
@@ -89,13 +91,15 @@ omni_drive_controller:
     # mp1-passthrough's SAFETY INCIDENT (2026-09-15) came from integral
     # windup off the gyro's steady-state bias with no deadband -- keep
     # yaw_deadband comfortably above the at-rest gyro.z noise (~+-0.004 rad/s
-    # on rc99) while ki > 0. i_clamp 2.0 rad/s bounds what a slide can wind up
-    # (ELRS runs effectively unclamped). Before driving: activate with the
-    # robot off the ground and confirm /joint_states stays at rest.
+    # on rc99) while ki > 0. ki 15 and i_clamp 4.0 are the operator's best
+    # drive (set live on rc99, 2026-09-29), up from the ELRS ki 10 / our
+    # first i_clamp 2.0 (ELRS runs effectively unclamped). Before driving:
+    # activate with the robot off the ground and confirm /joint_states stays
+    # at rest.
     closed_loop_yaw: true
     gyro_z_sign: 1.0
     yaw_filter_hz: 3.0
-    i_clamp: 2.0
+    i_clamp: 4.0
     yaw_deadband: 0.02
     # Oldest IMU sample (by imu/stamp) the yaw loop will act on. Older -- the
     # bridge died, the Crazyflie is unplugged -- and the loop drops to
@@ -103,4 +107,4 @@ omni_drive_controller:
     imu_timeout: 0.01
     pid_vx:   [0.0, 0.0, 0.0]
     pid_vy:   [0.0, 0.0, 0.0]
-    pid_vyaw: [5.5, 10.0, 0.02]
+    pid_vyaw: [5.5, 15.0, 0.02]
