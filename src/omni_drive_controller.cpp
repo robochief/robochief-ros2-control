@@ -55,6 +55,9 @@ controller_interface::CallbackReturn OmniDriveController::on_init() {
     std::vector<double>{0.001, 0.001, 0.0, 0.0, 0.0, 0.01});
   auto_declare<std::vector<double>>("pose_covariance_diagonal",
     std::vector<double>{0.001, 0.001, 0.0, 0.0, 0.0, 0.01});
+  // Command acceleration limits; 0 = off. See max_linear_accel_ in the header.
+  auto_declare<double>("max_linear_accel", 0.0);
+  auto_declare<double>("max_angular_accel", 0.0);
 
   // Closed-loop yaw. Off by default so this is a no-op for the plain
   // VESC-direct setup. Translation stays open-loop; no feedforward term yet
@@ -90,6 +93,8 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
   publish_tf_       = node->get_parameter("publish_tf").as_bool();
   odom_frame_id_    = node->get_parameter("odom_frame_id").as_string();
   base_frame_id_    = node->get_parameter("base_frame_id").as_string();
+  max_linear_accel_  = node->get_parameter("max_linear_accel").as_double();
+  max_angular_accel_ = node->get_parameter("max_angular_accel").as_double();
 
   auto angles_deg = node->get_parameter("wheel_angles_deg").as_double_array();
   auto twist_cov  = node->get_parameter("twist_covariance_diagonal").as_double_array();
@@ -232,6 +237,8 @@ rcl_interfaces::msg::SetParametersResult OmniDriveController::on_set_parameters(
   std::lock_guard<std::mutex> lock(tunable_mutex_);
   for (const auto& p : parameters) {
     const auto& name = p.get_name();
+    if (name == "max_linear_accel") { max_linear_accel_ = p.as_double(); continue; }
+    if (name == "max_angular_accel") { max_angular_accel_ = p.as_double(); continue; }
     if (name == "gyro_z_sign") gyro_z_sign_ = p.as_double();
     else if (name == "yaw_filter_hz") yaw_measurement_filter_.set_cutoff(p.as_double());
     else if (name == "i_clamp") i_clamp_ = p.as_double();
@@ -249,6 +256,7 @@ rcl_interfaces::msg::SetParametersResult OmniDriveController::on_set_parameters(
 controller_interface::CallbackReturn OmniDriveController::on_activate(
   const rclcpp_lifecycle::State& /*previous_state*/) {
   odometry_.reset();
+  ramped_cmd_ = Twist2D{};
   TwistCmd zero{};
   zero.stamp = get_node()->now();
   rt_cmd_vel_.writeFromNonRT(zero);
@@ -298,7 +306,14 @@ controller_interface::return_type OmniDriveController::update(
 
   const double dt_cmd = period.seconds();
 
-  // 1a. Closed-loop yaw. Feedback is the IMU gyro-z; translation stays
+  // 1a. Acceleration limit. Everything downstream -- the yaw PID's setpoint
+  //     and feedforward, the wheel commands -- sees the ramped command. A
+  //     timed-out or zero command ramps down at the same rate.
+  body_cmd = limit_acceleration(ramped_cmd_, body_cmd, max_linear_accel_.load(),
+                                max_angular_accel_.load(), dt_cmd);
+  ramped_cmd_ = body_cmd;
+
+  // 1b. Closed-loop yaw. Feedback is the IMU gyro-z; translation stays
   //     open-loop (vx/vy gains default 0, so those axes pass through).
   //     measured.vx/vy are set equal to the command so the zero-gain
   //     translation axes carry no spurious error term. No feedforward term

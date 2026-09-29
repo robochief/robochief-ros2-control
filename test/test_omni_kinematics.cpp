@@ -87,3 +87,27 @@ TEST(OmniKinematics, InvertFlagNegatesOutput) {
   EXPECT_NEAR(w_inverted[1], w_no_invert[1], 1e-12);
   EXPECT_NEAR(w_inverted[2], w_no_invert[2], 1e-12);
 }
+
+TEST(OmniKinematics, AccelLimitRampsAlongChangeDirection) {
+  // 0 -> (3, 4) m/s at 10 m/s^2, 5 ms ticks: 0.05 m/s per tick along (0.6, 0.8).
+  Twist2D cur{}, tgt{3.0, 4.0, 2.0};
+  Twist2D out = limit_acceleration(cur, tgt, 10.0, 20.0, 0.005);
+  EXPECT_NEAR(out.vx, 0.03, 1e-12);
+  EXPECT_NEAR(out.vy, 0.04, 1e-12);
+  EXPECT_NEAR(out.wz, 0.1, 1e-12);
+  // Reaches the target after 5 m/s / 0.05 = 100 ticks and stays there.
+  for (int i = 1; i < 101; ++i) out = limit_acceleration(out, tgt, 10.0, 20.0, 0.005);
+  EXPECT_NEAR(out.vx, 3.0, 1e-9);
+  EXPECT_NEAR(out.vy, 4.0, 1e-9);
+  EXPECT_NEAR(out.wz, 2.0, 1e-9);
+}
+
+TEST(OmniKinematics, AccelLimitDeceleratesAndDisables) {
+  Twist2D cur{2.0, 0.0, -1.0}, zero{};
+  Twist2D out = limit_acceleration(cur, zero, 10.0, 20.0, 0.005);
+  EXPECT_NEAR(out.vx, 1.95, 1e-12);
+  EXPECT_NEAR(out.wz, -0.9, 1e-12);
+  out = limit_acceleration(cur, zero, 0.0, 0.0, 0.005);  // both limits off
+  EXPECT_EQ(out.vx, 0.0);
+  EXPECT_EQ(out.wz, 0.0);
+}
