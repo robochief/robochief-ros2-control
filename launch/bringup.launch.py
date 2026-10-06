@@ -195,10 +195,18 @@ def generate_launch_description():
             'axis_angular.yaw': 0,         # yaw
             # Directions were not specified; if any is reversed, negate that scale.
             'scale_linear.x': 4.0,
-            'scale_linear.y': 4.0,
+            # Strafe disabled (2026-10-06). At speed, any vy loads one rear
+            # wheel past its ~176 rad/s limit; the wheel falling short rotates
+            # the robot and leaves the yaw loop no headroom, then the stored
+            # correction snaps it the other way on release
+            # (rosbag2_2026_10_06-16_20_05). Do NOT re-enable by remapping
+            # axis_linear.y to an "unused" axis: axes 4/5 are triggers resting
+            # at +1.0 (a constant full-speed strafe) and 6/7 are the d-pad.
+            # Restore 4.0 / 12.0 once the mixer keeps wheels within limits.
+            'scale_linear.y': 0.0,
             'scale_angular.yaw': 2.0,
             'scale_linear_turbo.x': 12.0,
-            'scale_linear_turbo.y': 12.0,
+            'scale_linear_turbo.y': 0.0,
             'scale_angular_turbo.yaw': 4.0,
         }],
     )
