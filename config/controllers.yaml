@@ -99,7 +99,11 @@ omni_drive_controller:
     closed_loop_yaw: true
     gyro_z_sign: 1.0
     yaw_filter_hz: 3.0
-    i_clamp: 4.0
+    # 8.0 (2026-10-06): at 4 the integral sat pinned while the robot kept
+    # rotating after a hard turn at speed; doubling it cut the median heading
+    # added after a hands-off yaw release from ~15 deg to ~1.5-4.5 deg
+    # (rosbag2_2026_10_06-16_07_59 / -16_09_50, tag yaw-tune/05-iclamp-8).
+    i_clamp: 8.0
     yaw_deadband: 0.02
     # Inside the deadband, drain the integral with this time constant instead
     # of freezing it (0 = freeze). A frozen leftover from a rotation's
