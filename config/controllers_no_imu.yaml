@@ -1,0 +1,7 @@
+# Overlay loaded by bringup.launch.py when use_crazyflie_imu:=false (mock
+# hardware, or the robot without the Crazyflie). closed_loop_yaw claims the
+# imu/* state interfaces at configure time, so without them the controller
+# cannot activate at all; this falls back to open-loop yaw instead.
+omni_drive_controller:
+  ros__parameters:
+    closed_loop_yaw: false
