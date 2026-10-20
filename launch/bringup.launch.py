@@ -75,6 +75,12 @@ def generate_launch_description():
         default_value='false',
         description='Use Vicon motion capture as the pose source instead of wheel odometry',
     )
+    declare_vicon_pose = DeclareLaunchArgument(
+        'vicon_pose_topic',
+        default_value='/rc99/vicon_pose',
+        description='PoseWithCovarianceStamped from vicon_subscriber (mqtt.launch.py), '
+                    'used by wp_follower when use_vicon:=true',
+    )
     declare_joy = DeclareLaunchArgument(
         'use_joy',
         default_value='true',
@@ -295,24 +301,22 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_wp_follower),
         parameters=[arena_yaml, {
+            # Timed min-jerk trajectory, see wp_follower.py / min_jerk_trajectory.py.
             'control_rate':           50.0,
-            'lookahead_dist':          0.5,
             'kp_pos':                  1.5,
             'kp_heading':              2.0,
-            'max_linear_vel':          9.0,
-            'max_angular_vel':         4.5,
-            'max_linear_acc':          5.0,
-            'max_angular_acc':         3.0,
-            'max_linear_jerk':         5.0,
-            'max_angular_jerk':       15.0,
+            'max_linear_vel':          2.0,
+            'max_linear_acc':          3.0,
+            'max_angular_vel':         3.0,
+            'max_angular_acc':         6.0,
+            'max_wheel_speed':       150.0,
+            'max_tracking_error':      0.5,
             'goal_tolerance_pos':     0.05,
             'goal_tolerance_heading':  0.1,
-            'spline_tension':          0.4,
-            'pts_per_segment':         100,
             'use_vicon':             use_vicon,
             'plan_frame':            plan_frame,
             'odom_topic':           odom_topic,
-            'vicon_topic':          vicon_topic,
+            'vicon_pose_topic':     LaunchConfiguration('vicon_pose_topic'),
             'cmd_vel_topic':        cmd_vel_topic,
             'goal_pose_topic':      goal_pose_topic,
         }],
@@ -327,6 +331,7 @@ def generate_launch_description():
         declare_wp_follower,
         declare_namespace,
         declare_vicon,
+        declare_vicon_pose,
         declare_joy,
         robot_state_publisher_node,
         control_node,
