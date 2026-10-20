@@ -102,6 +102,12 @@ def generate_launch_description():
     robot_description = {'robot_description': robot_description_content}
 
     controllers_yaml = os.path.join(pkg, 'config', 'controllers.yaml')
+    # Without the IMU, closed-loop yaw would block the controller from activating
+    # (see config/controllers_no_imu.yaml). With it, controllers.yaml is simply
+    # loaded twice.
+    controllers_overlay = PythonExpression([
+        '"', controllers_yaml, '" if "', use_crazyflie_imu, '" == "true" else "',
+        os.path.join(pkg, 'config', 'controllers_no_imu.yaml'), '"'])
     rviz_config      = os.path.join(pkg, 'config', 'planner.rviz')
     arena_yaml       = os.path.join(pkg, 'config', 'arena.yaml')
 
@@ -118,7 +124,7 @@ def generate_launch_description():
     control_node = Node(
         package='controller_manager',
         executable='ros2_control_node',
-        parameters=[robot_description, controllers_yaml],
+        parameters=[robot_description, controllers_yaml, controllers_overlay],
         output='screen',
         remappings=[
             ('/odom',    odom_topic),
