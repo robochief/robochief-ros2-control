@@ -6,8 +6,16 @@ Two input modes:
   • Accumulate — click waypoints one-by-one with the RViz 2D Goal Pose tool
   • YAML       — load a list of poses from a file
 
-A spline preview (orange) updates in RViz as waypoints are added.
+A trajectory preview (orange) updates in RViz as waypoints are added.
 Execution begins only when START is pressed.
+
+Planning: min_jerk_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
+trajectory that drives through intermediate waypoints and arrives at the goal with
+vx, vy and wz all zero, within the velocity/acceleration/wheel-speed limits below.
+Execution: feedforward of the planned velocity plus P feedback on the pose error
+(both world frame, rotated into the body frame with the measured yaw). The
+reference is a function of time, so if the robot falls more than
+max_tracking_error behind (stuck, wheels slipping) it stops instead of chasing.
 
 YAML format:
     waypoints:
@@ -22,7 +30,6 @@ import threading
 import yaml
 
 import numpy as np
-from scipy.interpolate import CubicSpline
 
 from PyQt5.QtCore import Qt, pyqtSignal, QObject          # noqa: F401
 from PyQt5.QtWidgets import (
@@ -34,10 +41,12 @@ from PyQt5.QtWidgets import (
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Point, Twist, PoseStamped
+from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 from visualization_msgs.msg import Marker, MarkerArray
 import tf_transformations
+
+import min_jerk_trajectory
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -46,33 +55,6 @@ import tf_transformations
 
 def _wrap_angle(a: float) -> float:
     return (a + math.pi) % (2.0 * math.pi) - math.pi
-
-
-class VelocitySmoother:
-    """Jerk-limited C2-continuous velocity smoother (see planner_controller.py)."""
-
-    _HORIZON = 0.3  # s — lookahead window for desired acceleration
-
-    def __init__(self, v_max: float, a_max: float, j_max: float) -> None:
-        self._v_max = v_max
-        self._a_max = a_max
-        self._j_max = j_max
-        self._v = 0.0
-        self._a = 0.0
-
-    def reset(self) -> None:
-        self._v = 0.0
-        self._a = 0.0
-
-    def step(self, target_v: float, dt: float) -> float:
-        target_v = max(-self._v_max, min(self._v_max, target_v))
-        des_a = max(-self._a_max, min(self._a_max,
-                    (target_v - self._v) / self._HORIZON))
-        j = max(-self._j_max, min(self._j_max,
-                (des_a - self._a) / dt))
-        self._a = max(-self._a_max, min(self._a_max, self._a + j * dt))
-        self._v = max(-self._v_max, min(self._v_max, self._v + self._a * dt))
-        return self._v
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -89,23 +71,25 @@ class WaypointFollowerNode(Node):
 
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
-        self.declare_parameter('lookahead_dist',         0.5)
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
-        self.declare_parameter('max_linear_vel',         9.0)
-        self.declare_parameter('max_angular_vel',        4.5)
-        self.declare_parameter('max_linear_acc',         5.0)
-        self.declare_parameter('max_angular_acc',        3.0)
-        self.declare_parameter('max_linear_jerk',        5.0)
-        self.declare_parameter('max_angular_jerk',      15.0)
+        # Planner limits. a is the total horizontal acceleration (tangential +
+        # centripetal), i.e. the grip circle (~4-5 m/s^2 measured on rc99).
+        # wheel_max keeps headroom under the ~176 rad/s motor saturation for
+        # the yaw loop and the feedback terms.
+        self.declare_parameter('max_linear_vel',         2.0)
+        self.declare_parameter('max_linear_acc',         3.0)
+        self.declare_parameter('max_angular_vel',        3.0)
+        self.declare_parameter('max_angular_acc',        6.0)
+        self.declare_parameter('max_wheel_speed',      150.0)
+        self.declare_parameter('max_tracking_error',     0.5)
+        self.declare_parameter('settle_timeout',         2.0)
         self.declare_parameter('goal_tolerance_pos',    0.05)
         self.declare_parameter('goal_tolerance_heading', 0.1)
-        self.declare_parameter('spline_tension',         0.4)
-        self.declare_parameter('pts_per_segment',        100)
         self.declare_parameter('use_vicon',            False)
         self.declare_parameter('plan_frame',          'odom')
         self.declare_parameter('odom_topic',          '/odom')
-        self.declare_parameter('vicon_topic',    '/odom_vicon')
+        self.declare_parameter('vicon_pose_topic', '/rc99/vicon_pose')
         self.declare_parameter('cmd_vel_topic',    '/cmd_vel')
         self.declare_parameter('goal_pose_topic', '/goal_pose')
         self.declare_parameter('arena_x_min', -10.0)
@@ -115,15 +99,15 @@ class WaypointFollowerNode(Node):
 
         p = self.get_parameter
         self._dt      = 1.0 / p('control_rate').value
-        self._lhd     = p('lookahead_dist').value
         self._kp_pos  = p('kp_pos').value
         self._kp_hdg  = p('kp_heading').value
-        self._v_max   = p('max_linear_vel').value
-        self._w_max   = p('max_angular_vel').value
+        self._limits  = dict(v_max=p('max_linear_vel').value, a_max=p('max_linear_acc').value,
+                             w_max=p('max_angular_vel').value, alpha_max=p('max_angular_acc').value,
+                             wheel_max=p('max_wheel_speed').value)
+        self._max_err = p('max_tracking_error').value
+        self._settle  = p('settle_timeout').value
         self._tol_pos = p('goal_tolerance_pos').value
         self._tol_hdg = p('goal_tolerance_heading').value
-        self._tension = p('spline_tension').value
-        self._n_seg   = int(p('pts_per_segment').value)
         self._plan_frame = p('plan_frame').value
         self._arena = (
             p('arena_x_min').value, p('arena_x_max').value,
@@ -135,32 +119,24 @@ class WaypointFollowerNode(Node):
         self._x = self._y = self._yaw = 0.0
         self._pose_ready = False
 
-        # ── Path state (written by Qt thread via plan()) ─────────────────
+        # ── Trajectory state (written by Qt thread via plan()) ───────────
         self._path_lock = threading.Lock()
-        self._path_x:   np.ndarray | None = None
-        self._path_y:   np.ndarray | None = None
-        self._path_yaw: np.ndarray | None = None
-        self._arc:      np.ndarray | None = None
-        self._arc_total   = 0.0
-        self._arc_idx     = 0
-        self._final_yaw   = 0.0
+        self._traj: min_jerk_trajectory.Trajectory | None = None
+        self._path_x: np.ndarray | None = None
+        self._path_y: np.ndarray | None = None
+        self._t0 = None
 
         self._running = False  # GIL-safe bool flag
 
-        # ── Velocity smoothers ───────────────────────────────────────────
-        la = p('max_linear_acc').value
-        lj = p('max_linear_jerk').value
-        aa = p('max_angular_acc').value
-        aj = p('max_angular_jerk').value
-        self._sx = VelocitySmoother(self._v_max, la, lj)
-        self._sy = VelocitySmoother(self._v_max, la, lj)
-        self._sr = VelocitySmoother(self._w_max, aa, aj)
-
         # ── ROS interfaces ───────────────────────────────────────────────
-        pose_topic = (p('vicon_topic').value if p('use_vicon').value
-                      else p('odom_topic').value)
-        self._sub_pose = self.create_subscription(
-            Odometry, pose_topic, self._odom_cb, 10)
+        if p('use_vicon').value:
+            pose_topic = p('vicon_pose_topic').value
+            self._sub_pose = self.create_subscription(
+                PoseWithCovarianceStamped, pose_topic, self._pose_cb, 10)
+        else:
+            pose_topic = p('odom_topic').value
+            self._sub_pose = self.create_subscription(
+                Odometry, pose_topic, self._pose_cb, 10)
         self._sub_goal = self.create_subscription(
             PoseStamped, p('goal_pose_topic').value, self._goal_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
@@ -184,7 +160,8 @@ class WaypointFollowerNode(Node):
 
     # ── ROS callbacks ───────────────────────────────────────────────────
 
-    def _odom_cb(self, msg: Odometry) -> None:
+    def _pose_cb(self, msg) -> None:
+        """Odometry or PoseWithCovarianceStamped: both carry .pose.pose."""
         with self._pose_lock:
             self._x = msg.pose.pose.position.x
             self._y = msg.pose.pose.position.y
@@ -217,175 +194,80 @@ class WaypointFollowerNode(Node):
     # ── Path planning ────────────────────────────────────────────────────
 
     def plan(self, waypoints: list[tuple[float, float, float]]) -> bool:
-        """Build multi-segment cubic Hermite spline.  Thread-safe write."""
-        if len(waypoints) < 2:
+        """Plan the timed trajectory (first waypoint = current pose). Thread-safe write."""
+        try:
+            traj = min_jerk_trajectory.plan(waypoints, **self._limits)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.get_logger().warn(f'planning failed: {exc}')
             return False
-        pts = self._resolve_headings(list(waypoints))
-        result = self._build_segments(pts)
-        if result is None:
-            return False
-        px, py, pyaw, arc = result
+        _, P, _, _ = traj.grid(0.02)
+        p = traj.peaks()
+        self.get_logger().info(
+            f'trajectory: {len(waypoints)} points, {traj.duration:.2f} s, peak v {p["v"]:.2f} m/s, '
+            f'a {p["a"]:.2f} m/s^2, wz {p["w"]:.2f} rad/s, wheel {p["wheel"]:.0f} rad/s')
         with self._path_lock:
-            self._path_x   = px
-            self._path_y   = py
-            self._path_yaw = pyaw
-            self._arc      = arc
-            self._arc_total  = float(arc[-1])
-            self._arc_idx    = 0
-            self._final_yaw  = pts[-1][2]
+            self._traj = traj
+            self._path_x, self._path_y = P[:, 0], P[:, 1]
         return True
-
-    @staticmethod
-    def _resolve_headings(
-        pts: list[tuple[float, float, float]],
-    ) -> list[tuple[float, float, float]]:
-        for i, (x, y, yaw) in enumerate(pts):
-            if math.isnan(yaw):
-                if i == 0:
-                    dx = pts[1][0] - x
-                    dy = pts[1][1] - y
-                elif i == len(pts) - 1:
-                    dx = x - pts[i - 1][0]
-                    dy = y - pts[i - 1][1]
-                else:
-                    dx = pts[i + 1][0] - pts[i - 1][0]
-                    dy = pts[i + 1][1] - pts[i - 1][1]
-                pts[i] = (x, y, math.atan2(dy, dx))
-        return pts
-
-    def _build_segments(
-        self,
-        pts: list[tuple[float, float, float]],
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
-        all_x: list[float] = []
-        all_y: list[float] = []
-        all_yaw: list[float] = []
-        all_arc: list[float] = []
-        arc_off = 0.0
-
-        for i in range(len(pts) - 1):
-            x0, y0, t0 = pts[i]
-            x1, y1, t1 = pts[i + 1]
-            dist = math.hypot(x1 - x0, y1 - y0)
-            if dist < 1e-6:
-                continue
-            s = self._tension * dist
-            t_fine = np.linspace(0.0, 1.0, self._n_seg)
-            cs_x = CubicSpline([0, 1], [x0, x1],
-                               bc_type=((1, s * math.cos(t0)),
-                                        (1, s * math.cos(t1))))
-            cs_y = CubicSpline([0, 1], [y0, y1],
-                               bc_type=((1, s * math.sin(t0)),
-                                        (1, s * math.sin(t1))))
-            px   = cs_x(t_fine)
-            py   = cs_y(t_fine)
-            pyaw = np.arctan2(cs_y(t_fine, 1), cs_x(t_fine, 1))
-            pyaw[0]  = t0
-            pyaw[-1] = t1
-
-            seg_arc = np.zeros(self._n_seg)
-            seg_arc[1:] = np.cumsum(np.hypot(np.diff(px), np.diff(py)))
-
-            skip = 0 if i == 0 else 1
-            all_x.extend(px[skip:])
-            all_y.extend(py[skip:])
-            all_yaw.extend(pyaw[skip:])
-            all_arc.extend((seg_arc[skip:] + arc_off).tolist())
-            arc_off = all_arc[-1]
-
-        if not all_x:
-            return None
-        return (np.array(all_x), np.array(all_y),
-                np.array(all_yaw), np.array(all_arc))
 
     # ── Execution control ────────────────────────────────────────────────
 
     def start(self) -> None:
-        with self._path_lock:
-            self._arc_idx = 0
-        self._sx.reset()
-        self._sy.reset()
-        self._sr.reset()
+        self._t0 = self.get_clock().now()
         self._running = True
 
     def stop(self) -> None:
         self._running = False
-        self._sx.reset()
-        self._sy.reset()
-        self._sr.reset()
         self._pub_cmd.publish(Twist())
 
-    # ── Control loop (50 Hz ROS timer) ──────────────────────────────────
+    def _finish(self, ok: bool, why: str) -> None:
+        self._running = False
+        self._pub_cmd.publish(Twist())
+        (self.get_logger().info if ok else self.get_logger().warn)(why)
+        if ok:
+            self.clear_markers()
+        self._on_done_cb(ok, why)
+
+    # ── Control loop (ROS timer) ─────────────────────────────────────────
 
     def _control_loop(self) -> None:
         if not self._running:
             return
-
         with self._path_lock:
-            if self._path_x is None:
-                return
-            px, py, pyaw = self._path_x, self._path_y, self._path_yaw
-            arc, arc_total = self._arc, self._arc_total
-            arc_idx = self._arc_idx
-            final_yaw = self._final_yaw
-
+            traj = self._traj
+        if traj is None:
+            return
         with self._pose_lock:
             x, y, yaw = self._x, self._y, self._yaw
 
-        # Goal check
-        fx, fy = float(px[-1]), float(py[-1])
-        if (math.hypot(fx - x, fy - y) < self._tol_pos
-                and abs(_wrap_angle(final_yaw - yaw)) < self._tol_hdg):
-            self._running = False
-            self._sx.reset(); self._sy.reset(); self._sr.reset()
-            self._pub_cmd.publish(Twist())
-            self.clear_markers()
-            self._on_done_cb()
+        t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9
+        ref, vel, _ = traj.sample(t)
+        ex, ey = ref[0] - x, ref[1] - y
+        eyaw = _wrap_angle(ref[2] - yaw)
+        err = math.hypot(ex, ey)
+
+        if err > self._max_err:
+            self._finish(False, f'tracking error {err:.2f} m > {self._max_err} m at '
+                                f't={t:.2f} s: stopped')
             return
+        if t >= traj.duration:
+            if err < self._tol_pos and abs(eyaw) < self._tol_hdg:
+                self._finish(True, f'goal reached: {err * 1e3:.0f} mm, '
+                                   f'{math.degrees(eyaw):.1f} deg, {t:.2f} s')
+                return
+            if t >= traj.duration + self._settle:
+                self._finish(False, f'goal not settled after {self._settle} s: '
+                                    f'{err * 1e3:.0f} mm, {math.degrees(eyaw):.1f} deg')
+                return
 
-        # Nearest-point search — windowed to avoid skipping at path crossings.
-        # Only search within 3× lookahead distance ahead of current progress so
-        # the search can never reach a future loop that passes through the same
-        # geometric region (e.g. the origin in a figure-8).
-        search_arc_limit = arc[arc_idx] + self._lhd * 3.0
-        search_end = int(np.searchsorted(arc, search_arc_limit))
-        search_end = min(max(search_end, arc_idx + 10), len(px))
-        dists = np.hypot(px[arc_idx:search_end] - x,
-                         py[arc_idx:search_end] - y)
-        nearest = arc_idx + int(np.argmin(dists))
-        with self._path_lock:
-            self._arc_idx = nearest
-
-        target_s = arc[nearest] + self._lhd
-        cx, cy, cyaw = fx, fy, final_yaw
-        at_end = True
-        if target_s < arc_total:
-            for i in range(nearest, len(arc)):
-                if arc[i] >= target_s:
-                    cx, cy, cyaw = float(px[i]), float(py[i]), float(pyaw[i])
-                    at_end = False
-                    break
-
-        # Body-frame error → P control
-        ex, ey = cx - x, cy - y
+        # World-frame feedforward + feedback, then into the body frame.
+        vx_w = vel[0] + self._kp_pos * ex
+        vy_w = vel[1] + self._kp_pos * ey
         ct, st = math.cos(yaw), math.sin(yaw)
-        bx =  ct * ex + st * ey
-        by = -st * ex + ct * ey
-        raw_vx = self._kp_pos * bx
-        raw_vy = self._kp_pos * by
-        mag = math.hypot(raw_vx, raw_vy)
-        if mag > self._v_max:
-            raw_vx *= self._v_max / mag
-            raw_vy *= self._v_max / mag
-
-        ref_yaw = final_yaw if at_end else cyaw
-        raw_wz = max(-self._w_max, min(self._w_max,
-                     self._kp_hdg * _wrap_angle(ref_yaw - yaw)))
-
         twist = Twist()
-        twist.linear.x  = self._sx.step(raw_vx, self._dt)
-        twist.linear.y  = self._sy.step(raw_vy, self._dt)
-        twist.angular.z = self._sr.step(raw_wz, self._dt)
+        twist.linear.x  =  ct * vx_w + st * vy_w
+        twist.linear.y  = -st * vx_w + ct * vy_w
+        twist.angular.z = vel[2] + self._kp_hdg * eyaw
         self._pub_cmd.publish(twist)
 
     # ── Visualisation ────────────────────────────────────────────────────
@@ -456,7 +338,7 @@ class WaypointPanel(QWidget):
     """Qt5 GUI panel — runs in the main thread."""
 
     _sig_goal = pyqtSignal(float, float, float)
-    _sig_done = pyqtSignal()
+    _sig_done = pyqtSignal(bool, str)
 
     def __init__(self, node: WaypointFollowerNode) -> None:
         super().__init__()
@@ -473,8 +355,8 @@ class WaypointPanel(QWidget):
     def emit_goal(self, x: float, y: float, yaw: float) -> None:
         self._sig_goal.emit(x, y, yaw)
 
-    def emit_done(self) -> None:
-        self._sig_done.emit()
+    def emit_done(self, ok: bool, why: str) -> None:
+        self._sig_done.emit(ok, why)
 
     # ── UI construction ──────────────────────────────────────────────────
 
@@ -685,9 +567,12 @@ class WaypointPanel(QWidget):
         self._set_executing(False)
         self._update_status('Stopped.')
 
-    def _on_done(self) -> None:
+    def _on_done(self, ok: bool, why: str) -> None:
         self._set_executing(False)
-        self._update_status('All waypoints reached. ✓', '#27ae60')
+        if ok:
+            self._update_status(f'All waypoints reached. ✓  ({why})', '#27ae60')
+        else:
+            self._update_status(why, '#c0392b')
 
     def _set_executing(self, active: bool) -> None:
         self._btn_start.setEnabled(not active)
@@ -719,9 +604,9 @@ def main() -> None:
         if panel_ref[0] is not None:
             panel_ref[0].emit_goal(x, y, yaw)
 
-    def on_done() -> None:
+    def on_done(ok: bool, why: str) -> None:
         if panel_ref[0] is not None:
-            panel_ref[0].emit_done()
+            panel_ref[0].emit_done(ok, why)
 
     node  = WaypointFollowerNode(on_goal, on_done)
     panel = WaypointPanel(node)

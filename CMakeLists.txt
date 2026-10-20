@@ -137,6 +137,7 @@ install(PROGRAMS
   scripts/safety.py
   scripts/planner_controller.py
   scripts/wp_follower.py
+  scripts/min_jerk_trajectory.py
   scripts/crazyflie_imu_bridge.py
   scripts/test_imu.py
   scripts/test_pole_pairs.py
