@@ -84,6 +84,10 @@ private:
   std::array<double, 3> imu_accel_{};
   std::array<double, 3> imu_gyro_{};
   double imu_stamp_{0.0};
+  // Constant identity: the Crazyflie streams no attitude, but
+  // imu_sensor_broadcaster requires orientation.* interfaces. Its
+  // orientation covariance is set to -1 ("unknown", REP-145) in controllers.yaml.
+  std::array<double, 4> imu_orientation_{0.0, 0.0, 0.0, 1.0};
 
   rclcpp::Logger logger_{rclcpp::get_logger("CrazyflieImuHardware")};
 };
