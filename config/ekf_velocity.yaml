@@ -1,0 +1,41 @@
+# robot_localization EKF: body velocity from wheels + Crazyflie IMU.
+# Launched by bringup.launch.py with use_crazyflie_imu:=true; output on
+# /odometry/filtered (twist = body-frame vx, vy, wz).
+#
+# Not the nav/LIO EKF (config/ekf.yaml, MID360 gyro, owns odom->base_link):
+# this one publishes no TF, so it can run beside omni_drive_controller's odom TF.
+#
+# Sensor split:
+#   wheels (/odom twist)  vx, vy      -- the only velocity measurement
+#   IMU                   vyaw, ax, ay -- gyro owns yaw rate (wheel yaw slips
+#                                         ~12 %); accel shapes vx/vy between
+#                                         wheel updates and during slip
+# How far the estimate leaves the wheels during a slip is set by the ratio of
+# the wheel twist covariance (omni_drive_controller twist_covariance_diagonal,
+# 0.001) to the accel covariance (imu_broadcaster, 0.05). With the wheels this
+# confident it mostly follows them; raise the wheel covariance to trust the
+# accelerometer more. ponytail: static covariances, no slip detection.
+
+ekf_velocity:
+  ros__parameters:
+    frequency: 100.0
+    sensor_timeout: 0.1
+    two_d_mode: true
+    publish_tf: false
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+
+    #        x      y      z      roll   pitch  yaw    vx     vy     vz     vroll  vpitch vyaw   ax     ay     az
+    odom0: /odom
+    odom0_config: [false, false, false, false, false, false, true,  true,  false, false, false, false, false, false, false]
+    odom0_queue_size: 10
+
+    imu0: /imu_broadcaster/imu
+    imu0_config: [false, false, false, false, false, false, false, false, false, false, false, true,  true,  true,  false]
+    imu0_queue_size: 50
+    # Orientation is a constant identity (covariance -1), so this removes g from
+    # z only; mount tilt leaks into ax/ay as a bias (rerun_replay.py measured
+    # ~0.1-0.3 m/s^2). The wheel updates pull that back out.
+    imu0_remove_gravitational_acceleration: true

@@ -5,7 +5,7 @@
     python3 scripts/rerun_live.py            # from the laptop, robot stack running
 
 Plots (body frame):
-  vx, vy   command vs wheel forward kinematics
+  vx, vy   command vs wheel forward kinematics vs EKF (/odometry/filtered, wheels + IMU)
   wz       command, gyro (raw and the 3 Hz filtered value the PID sees), PID output, wheel FK
   wz error command - filtered gyro: what the integral accumulates
 Every parameter change on omni_drive_controller (`ros2 param set ...`) is logged as a
@@ -22,6 +22,7 @@ import rerun as rr
 import rerun.blueprint as rrb
 from control_msgs.msg import DynamicJointState
 from geometry_msgs.msg import Twist, TwistStamped
+from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterEvent
 from rclpy.node import Node
 from rclpy.parameter import parameter_value_to_python
@@ -29,13 +30,14 @@ from rclpy.qos import qos_profile_sensor_data
 
 from rerun_replay import CMD, IMU, WHEELS, wheel_fk
 
-PID, RAW = [0x8E, 0x44, 0xAD], [0xB0, 0xB0, 0xB0]
+PID, RAW, EKF = [0x8E, 0x44, 0xAD], [0xB0, 0xB0, 0xB0], [0x00, 0x00, 0x00]
 SERIES = {  # path -> (name, color)
     "vx/command": ("command", CMD), "vx/wheels": ("wheels", WHEELS),
     "vy/command": ("command", CMD), "vy/wheels": ("wheels", WHEELS),
     "wz/command": ("command", CMD), "wz/gyro_raw": ("gyro raw", RAW),
     "wz/gyro": ("gyro filtered", IMU), "wz/pid_out": ("PID output", PID),
-    "wz/wheels": ("wheels", WHEELS), "error/wz": ("cmd - gyro", IMU),
+    "wz/wheels": ("wheels", WHEELS),
+    "vx/ekf": ("EKF", EKF), "vy/ekf": ("EKF", EKF), "wz/ekf": ("EKF", EKF), "error/wz": ("cmd - gyro", IMU),
 }
 
 
@@ -46,6 +48,7 @@ class Live(Node):
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
         self.create_subscription(TwistStamped, "/omni_drive_controller/controlled_cmd", self.on_ctl, qos_profile_sensor_data)
         self.create_subscription(DynamicJointState, "/dynamic_joint_states", self.on_joints, qos_profile_sensor_data)
+        self.create_subscription(Odometry, "/odometry/filtered", self.on_ekf, 10)
         self.create_subscription(ParameterEvent, "/parameter_events", self.on_params, 10)
 
     @staticmethod
@@ -74,6 +77,12 @@ class Live(Node):
         self.now()
         for axis, val in zip(("vx", "vy", "wz"), v):
             rr.log(f"/plots/{axis}/wheels", rr.Scalars(val))
+
+    def on_ekf(self, m):
+        self.now()
+        t = m.twist.twist
+        for axis, val in (("vx", t.linear.x), ("vy", t.linear.y), ("wz", t.angular.z)):
+            rr.log(f"/plots/{axis}/ekf", rr.Scalars(val))
 
     def on_params(self, m):
         if not m.node.endswith("omni_drive_controller"):

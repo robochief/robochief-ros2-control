@@ -147,6 +147,26 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Crazyflie as sensor_msgs/Imu, and the wheel+IMU velocity EKF on top of it
+    # (/odometry/filtered). Both need the IMU, so both follow use_crazyflie_imu.
+    imu_broadcaster_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['imu_broadcaster', '--controller-manager', '/controller_manager'],
+        output='screen',
+        condition=IfCondition(use_crazyflie_imu),
+    )
+
+    ekf_velocity_node = Node(
+        package='robot_localization',
+        executable='ekf_node',
+        name='ekf_velocity',
+        output='screen',
+        parameters=[os.path.join(pkg, 'config', 'ekf_velocity.yaml')],
+        remappings=[('/odom', odom_topic)],
+        condition=IfCondition(use_crazyflie_imu),
+    )
+
     arena_boundary_node = Node(
         package='robochief_ros2_control',
         executable='safety.py',
@@ -308,9 +328,11 @@ def generate_launch_description():
         RegisterEventHandler(
             event_handler=OnProcessExit(
                 target_action=joint_state_broadcaster_spawner,
-                on_exit=[omni_drive_controller_spawner, battery_state_broadcaster_spawner],
+                on_exit=[omni_drive_controller_spawner, battery_state_broadcaster_spawner,
+                         imu_broadcaster_spawner],
             )
         ),
+        ekf_velocity_node,
         arena_boundary_node,
         joy_node,
         teleop_joy_node,

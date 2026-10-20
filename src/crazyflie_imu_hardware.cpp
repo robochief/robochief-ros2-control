@@ -325,6 +325,10 @@ CrazyflieImuHardware::export_state_interfaces() {
   s.emplace_back("imu", "angular_velocity.x", &imu_gyro_[0]);
   s.emplace_back("imu", "angular_velocity.y", &imu_gyro_[1]);
   s.emplace_back("imu", "angular_velocity.z", &imu_gyro_[2]);
+  s.emplace_back("imu", "orientation.x", &imu_orientation_[0]);
+  s.emplace_back("imu", "orientation.y", &imu_orientation_[1]);
+  s.emplace_back("imu", "orientation.z", &imu_orientation_[2]);
+  s.emplace_back("imu", "orientation.w", &imu_orientation_[3]);
   s.emplace_back("imu", "stamp", &imu_stamp_);
   return s;
 }
