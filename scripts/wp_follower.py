@@ -74,11 +74,12 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
-        # centripetal), i.e. the grip circle (~4-5 m/s^2 measured on rc99).
+        # centripetal). 10 m/s^2 is above the measured grip circle (~4-5 m/s^2
+        # on rc99), deliberately: slip is to be mitigated separately (2026-10-20).
         # wheel_max keeps headroom under the ~176 rad/s motor saturation for
         # the yaw loop and the feedback terms.
         self.declare_parameter('max_linear_vel',         2.0)
-        self.declare_parameter('max_linear_acc',         3.0)
+        self.declare_parameter('max_linear_acc',        10.0)
         self.declare_parameter('max_angular_vel',        3.0)
         self.declare_parameter('max_angular_acc',        6.0)
         self.declare_parameter('max_wheel_speed',      150.0)
