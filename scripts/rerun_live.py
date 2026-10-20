@@ -30,7 +30,7 @@ from rclpy.qos import qos_profile_sensor_data
 
 from rerun_replay import CMD, IMU, WHEELS, wheel_fk
 
-PID, RAW, EKF = [0x8E, 0x44, 0xAD], [0xB0, 0xB0, 0xB0], [0x00, 0x00, 0x00]
+PID, RAW, EKF = [0x8E, 0x44, 0xAD], [0xB0, 0xB0, 0xB0], [0xFF, 0xFF, 0xFF]
 SERIES = {  # path -> (name, color)
     "vx/command": ("command", CMD), "vx/wheels": ("wheels", WHEELS),
     "vy/command": ("command", CMD), "vy/wheels": ("wheels", WHEELS),
