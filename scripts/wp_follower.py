@@ -44,14 +44,18 @@ from rclpy.node import Node
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 from visualization_msgs.msg import Marker, MarkerArray
-import tf_transformations
-
 import path_trajectory
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _yaw(q) -> float:
+    """Yaw of a geometry_msgs Quaternion. Not tf_transformations: on rc99 a user-site
+    NumPy 2 breaks Ubuntu's transforms3d, which it imports."""
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
 
 def _wrap_angle(a: float) -> float:
     return (a + math.pi) % (2.0 * math.pi) - math.pi
@@ -167,8 +171,7 @@ class WaypointFollowerNode(Node):
             self._x = msg.pose.pose.position.x
             self._y = msg.pose.pose.position.y
             q = msg.pose.pose.orientation
-            _, _, self._yaw = tf_transformations.euler_from_quaternion(
-                [q.x, q.y, q.z, q.w])
+            self._yaw = _yaw(q)
             self._pose_ready = True
 
     def in_bounds(self, x: float, y: float) -> bool:
@@ -181,8 +184,7 @@ class WaypointFollowerNode(Node):
 
     def _goal_cb(self, msg: PoseStamped) -> None:
         q = msg.pose.orientation
-        _, _, yaw = tf_transformations.euler_from_quaternion(
-            [q.x, q.y, q.z, q.w])
+        yaw = _yaw(q)
         x, y = msg.pose.position.x, msg.pose.position.y
         if not self.in_bounds(x, y):
             x_min, x_max, y_min, y_max = self._arena
