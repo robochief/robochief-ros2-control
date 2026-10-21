@@ -184,7 +184,8 @@ def generate_launch_description():
         executable='safety.py',
         name='arena_boundary',
         output='screen',
-        parameters=[arena_yaml],
+        # Same frame the waypoints are checked in (map with Vicon, else odom).
+        parameters=[arena_yaml, {'frame_id': plan_frame}],
     )
 
     # --- Manual teleop: (BT) Xbox joystick -> /cmd_vel. omni_drive_controller has
