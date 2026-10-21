@@ -9,6 +9,11 @@ Two input modes:
 A trajectory preview (orange) updates in RViz as waypoints are added.
 Execution begins only when START is pressed.
 
+Operator takeover: pressing a joystick deadman (buttons 6 or 7, interchangeable)
+aborts a running trajectory, so the pad is the emergency stop. Releasing it does
+not -- teleop sends one zero twist and goes silent, which the follower would
+override.
+
 Headless (-p headless:=true): no panel. Every RViz 2D Goal Pose is planned from
 the current pose and driven immediately; goals arriving mid-run are ignored.
 
@@ -46,6 +51,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Joy
 from visualization_msgs.msg import Marker, MarkerArray
 import path_trajectory
 
@@ -79,6 +85,8 @@ class WaypointFollowerNode(Node):
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
         self.declare_parameter('headless',             False)
+        self.declare_parameter('joy_topic',          '/joy')
+        self.declare_parameter('abort_buttons',       [6, 7])
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
@@ -148,6 +156,8 @@ class WaypointFollowerNode(Node):
                 Odometry, pose_topic, self._pose_cb, 10)
         self._sub_goal = self.create_subscription(
             PoseStamped, p('goal_pose_topic').value, self._goal_cb, 10)
+        self._abort_buttons = list(p('abort_buttons').value)
+        self._sub_joy = self.create_subscription(Joy, p('joy_topic').value, self._joy_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
         self._pub_viz = self.create_publisher(MarkerArray, '/plan', 10)
 
@@ -177,6 +187,10 @@ class WaypointFollowerNode(Node):
             q = msg.pose.pose.orientation
             self._yaw = _yaw(q)
             self._pose_ready = True
+
+    def _joy_cb(self, msg: Joy) -> None:
+        if self._running and any(b < len(msg.buttons) and msg.buttons[b] for b in self._abort_buttons):
+            self._finish(False, 'aborted: joystick deadman pressed (operator takeover)')
 
     def in_bounds(self, x: float, y: float) -> bool:
         x_min, x_max, y_min, y_max = self._arena
@@ -237,9 +251,12 @@ class WaypointFollowerNode(Node):
     def _finish(self, ok: bool, why: str) -> None:
         self._running = False
         self._pub_cmd.publish(Twist())
-        (self.get_logger().info if ok else self.get_logger().warn)(why)
+        # Separate call sites: rclpy refuses one line logging at two severities.
         if ok:
+            self.get_logger().info(why)
             self.clear_markers()
+        else:
+            self.get_logger().warn(why)
         self._on_done_cb(ok, why)
 
     # ── Control loop (ROS timer) ─────────────────────────────────────────
@@ -632,6 +649,9 @@ def main() -> None:
             rclpy.spin(node)
         except KeyboardInterrupt:
             pass
+        except Exception:
+            if rclpy.ok():   # anything but Ctrl-C having shut the context down
+                raise
     else:
         app = QApplication(sys.argv)
         panel = WaypointPanel(node)
