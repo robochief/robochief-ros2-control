@@ -33,6 +33,7 @@ YAML format:
 
 import math
 import os
+import signal
 import sys
 import threading
 import yaml
@@ -653,6 +654,11 @@ def main() -> None:
             if rclpy.ok():   # anything but Ctrl-C having shut the context down
                 raise
     else:
+        # Ctrl-C kills the process outright. rclpy's handler would only shut the
+        # ROS thread down, and Qt's event loop never lets Python see the signal,
+        # so the panel survived every Ctrl-C. The controller's cmd_vel timeout
+        # stops the wheels 0.5 s later.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         app = QApplication(sys.argv)
         panel = WaypointPanel(node)
         cb['goal'], cb['done'] = panel.emit_goal, panel.emit_done
