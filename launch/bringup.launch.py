@@ -243,14 +243,15 @@ def generate_launch_description():
         }],
     )
 
-    # Bridges rc02/base_footprint (Vicon) → base_link (URDF) so the TF tree
-    # is connected and RViz can display the robot model moving with Vicon.
+    # map -> odom from Vicon, so map -> base_link is the Vicon pose: RViz (fixed
+    # frame map) draws the robot where Vicon sees it and goals are in Vicon
+    # coordinates. Needs vicon_subscriber mqtt.launch.py running.
     vicon_tf_bridge_node = Node(
-        package='tf2_ros',
-        executable='static_transform_publisher',
-        name='vicon_base_link_bridge',
-        arguments=['0', '0', '0', '0', '0', '0',
-                   f'{robot_name}/base_footprint', 'base_link'],
+        package='robochief_ros2_control',
+        executable='vicon_map_odom.py',
+        name='vicon_map_odom',
+        parameters=[{'vicon_pose_topic': LaunchConfiguration('vicon_pose_topic'),
+                     'odom_topic': odom_topic}],
         condition=IfCondition(use_vicon),
     )
 
