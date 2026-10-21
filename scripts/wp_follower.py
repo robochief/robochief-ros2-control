@@ -78,7 +78,7 @@ class WaypointFollowerNode(Node):
         # on rc99), deliberately: slip is to be mitigated separately (2026-10-20).
         # wheel_max keeps headroom under the ~176 rad/s motor saturation for
         # the yaw loop and the feedback terms.
-        self.declare_parameter('max_linear_vel',         2.0)
+        self.declare_parameter('max_linear_vel',         8.0)
         self.declare_parameter('max_linear_acc',        10.0)
         self.declare_parameter('max_angular_vel',        3.0)
         self.declare_parameter('max_angular_acc',        6.0)

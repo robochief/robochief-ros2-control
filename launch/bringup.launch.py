@@ -305,7 +305,7 @@ def generate_launch_description():
             'control_rate':           50.0,
             'kp_pos':                  1.5,
             'kp_heading':              2.0,
-            'max_linear_vel':          2.0,
+            'max_linear_vel':          8.0,
             'max_linear_acc':         10.0,
             'max_angular_vel':         3.0,
             'max_angular_acc':         6.0,
