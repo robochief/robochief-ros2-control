@@ -190,6 +190,13 @@ class WaypointFollowerNode(Node):
         q = msg.pose.orientation
         yaw = _yaw(q)
         x, y = msg.pose.position.x, msg.pose.position.y
+        if msg.header.frame_id and msg.header.frame_id.lstrip('/') != self._plan_frame:
+            # Coordinates in another frame would be driven to as if they were
+            # plan_frame ones (RViz fixed frame odom vs Vicon map: metres off).
+            self.get_logger().warn(
+                f'goal in frame "{msg.header.frame_id}" rejected: plans are in '
+                f'"{self._plan_frame}" -- set the RViz fixed frame to it')
+            return
         if not self.in_bounds(x, y):
             x_min, x_max, y_min, y_max = self._arena
             self.get_logger().warn(
