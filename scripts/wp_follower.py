@@ -9,7 +9,7 @@ Two input modes:
 A trajectory preview (orange) updates in RViz as waypoints are added.
 Execution begins only when START is pressed.
 
-Planning: min_jerk_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
+Planning: path_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
 trajectory that drives through intermediate waypoints and arrives at the goal with
 vx, vy and wz all zero, within the velocity/acceleration/wheel-speed limits below.
 Execution: feedforward of the planned velocity plus P feedback on the pose error
@@ -46,7 +46,7 @@ from nav_msgs.msg import Odometry
 from visualization_msgs.msg import Marker, MarkerArray
 import tf_transformations
 
-import min_jerk_trajectory
+import path_trajectory
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,7 +122,7 @@ class WaypointFollowerNode(Node):
 
         # ── Trajectory state (written by Qt thread via plan()) ───────────
         self._path_lock = threading.Lock()
-        self._traj: min_jerk_trajectory.Trajectory | None = None
+        self._traj: path_trajectory.Trajectory | None = None
         self._path_x: np.ndarray | None = None
         self._path_y: np.ndarray | None = None
         self._t0 = None
@@ -197,7 +197,7 @@ class WaypointFollowerNode(Node):
     def plan(self, waypoints: list[tuple[float, float, float]]) -> bool:
         """Plan the timed trajectory (first waypoint = current pose). Thread-safe write."""
         try:
-            traj = min_jerk_trajectory.plan(waypoints, **self._limits)
+            traj = path_trajectory.plan(waypoints, **self._limits)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.get_logger().warn(f'planning failed: {exc}')
             return False

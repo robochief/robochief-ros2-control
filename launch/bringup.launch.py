@@ -301,7 +301,7 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(use_wp_follower),
         parameters=[arena_yaml, {
-            # Timed min-jerk trajectory, see wp_follower.py / min_jerk_trajectory.py.
+            # Timed path trajectory, see wp_follower.py / path_trajectory.py.
             'control_rate':           50.0,
             'kp_pos':                  1.5,
             'kp_heading':              2.0,
