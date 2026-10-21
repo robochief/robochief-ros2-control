@@ -9,6 +9,9 @@ Two input modes:
 A trajectory preview (orange) updates in RViz as waypoints are added.
 Execution begins only when START is pressed.
 
+Headless (-p headless:=true): no panel. Every RViz 2D Goal Pose is planned from
+the current pose and driven immediately; goals arriving mid-run are ignored.
+
 Planning: path_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
 trajectory that drives through intermediate waypoints and arrives at the goal with
 vx, vy and wz all zero, within the velocity/acceleration/wheel-speed limits below.
@@ -75,6 +78,7 @@ class WaypointFollowerNode(Node):
 
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
+        self.declare_parameter('headless',             False)
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
@@ -599,32 +603,41 @@ class WaypointPanel(QWidget):
 
 def main() -> None:
     rclpy.init()
-    app = QApplication(sys.argv)
+    cb = {'goal': lambda x, y, yaw: None, 'done': lambda ok, why: None}
+    node = WaypointFollowerNode(lambda *a: cb['goal'](*a), lambda *a: cb['done'](*a))
 
-    panel_ref: list[WaypointPanel | None] = [None]
+    if node.get_parameter('headless').value:
+        # Every RViz goal: plan from the current pose and drive it now.
+        def on_goal(x: float, y: float, yaw: float) -> None:
+            if node.is_running:
+                node.get_logger().warn('goal ignored: still driving the previous one')
+                return
+            pose = node.pose
+            if pose is None:
+                node.get_logger().warn('goal ignored: no pose yet (is Vicon / odom publishing?)')
+                return
+            if node.plan([pose, (x, y, yaw)]):
+                node.publish_markers([(x, y, yaw)])
+                node.start()
+        cb['goal'] = on_goal
+        node.get_logger().info('headless: send a 2D Goal Pose in RViz to drive there')
+        try:
+            rclpy.spin(node)
+        except KeyboardInterrupt:
+            pass
+    else:
+        app = QApplication(sys.argv)
+        panel = WaypointPanel(node)
+        cb['goal'], cb['done'] = panel.emit_goal, panel.emit_done
+        threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+        panel.show()
+        app.exec()
 
-    def on_goal(x: float, y: float, yaw: float) -> None:
-        if panel_ref[0] is not None:
-            panel_ref[0].emit_goal(x, y, yaw)
-
-    def on_done(ok: bool, why: str) -> None:
-        if panel_ref[0] is not None:
-            panel_ref[0].emit_done(ok, why)
-
-    node  = WaypointFollowerNode(on_goal, on_done)
-    panel = WaypointPanel(node)
-    panel_ref[0] = panel
-
-    ros_thread = threading.Thread(
-        target=rclpy.spin, args=(node,), daemon=True)
-    ros_thread.start()
-
-    panel.show()
-    app.exec()
-
-    node.stop()
+    if rclpy.ok():   # Ctrl-C has already shut the context down
+        node.stop()
     node.destroy_node()
-    rclpy.shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':
