@@ -21,8 +21,11 @@ Replaced the uav_trajectories min-jerk port (2026-10-21): solving shape and timi
 together swung 0.3-1 m wide of corners and off straight lines between unevenly
 spaced waypoints, and interpolated heading in time, not along the path.
 
-ponytail: a waypoint repeated in place (same x, y) is dropped, except that a plan
-whose waypoints all share one x, y becomes a rotation in place to the last yaw.
+Waypoints closer than MIN_SPACING to the previous kept one are merged into it (the
+later one wins, so the goal is never dropped): a few-cm leg, e.g. starting right next
+to a route's first waypoint, has an arbitrary direction, and its auto heading made
+the plan spin a full turn (rosbag2_2026_10_21-17_40_38, run 2). A plan whose
+waypoints all share one x, y becomes a rotation in place to the last yaw.
 
     python3 path_trajectory.py      # self-check
 """
@@ -39,6 +42,7 @@ WHEEL_ANGLES = np.radians([0.0, 120.0, 240.0])
 
 DS = 0.01      # path resolution, m
 DT = 0.005     # output time resolution, s
+MIN_SPACING = 0.15   # m, see the module docstring
 EPS = 1e-9
 
 
@@ -112,7 +116,17 @@ def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=15
     W = np.array(waypoints, float)
     if len(W) < 2:
         raise ValueError('need at least 2 waypoints')
-    keep = np.r_[True, np.hypot(*np.diff(W[:, :2], axis=0).T) > 1e-3]
+    kept = [0]
+    for i in range(1, len(W)):
+        if math.hypot(*(W[i, :2] - W[kept[-1], :2])) >= MIN_SPACING:
+            kept.append(i)
+        elif i == len(W) - 1 and len(kept) > 1:
+            kept[-1] = i                     # goal replaces a too-close intermediate
+    if kept[-1] != len(W) - 1:
+        kept.append(len(W) - 1)              # goal within MIN_SPACING of the start: keep it
+    keep = np.zeros(len(W), bool)
+    keep[kept] = True
+    keep[-1] = keep[-1] and math.hypot(*(W[-1, :2] - W[0, :2])) > 1e-3 or len(kept) > 2
     rotate_only = keep.sum() < 2
 
     if rotate_only:
@@ -226,6 +240,13 @@ def _selftest():
         assert dev < 0.45, (name, dev)
         print(f'{name:9s} T {tr.duration:5.2f} s  max off-polyline {dev:.2f} m  peaks ' +
               ', '.join(f'{k} {v:.2f}' for k, v in p.items()))
+    # Starting 4.6 cm from a route's first waypoint must plan like the plain square:
+    # it used to spin at the wz cap from the first instant (plan 34 s vs ~24 s).
+    sq = [(-1.971, -2.036, -0.001), (-2, -2, nan), (2, -2, nan), (2, 2, nan), (-2, 2, nan), (-2, -2, 0.0)]
+    t, ref = plan(sq, **lim), plan(sq[1:], **lim)
+    t_spin = t.ts[np.argmax(np.abs(t.V[:, 2]) > 0.5 * lim['w_max'])]
+    assert t.duration < ref.duration * 1.1 and t_spin > 1.0, (t.duration, ref.duration, t_spin)
+    print(f'near-start T {t.duration:5.2f} s (square alone {ref.duration:.2f} s), no early spin')
     r = plan([(0, 0, 0), (0, 0, 2.5)], **lim)   # rotation in place
     assert abs(r.P[-1, 2] - 2.5) < 1e-6 and np.abs(r.V[-1]).max() < 1e-6 and np.abs(r.V[:, :2]).max() == 0
     assert r.peaks()['w'] <= lim['w_max'] * 1.05, r.peaks()
