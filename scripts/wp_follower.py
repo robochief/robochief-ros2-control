@@ -9,6 +9,13 @@ Two input modes:
 A trajectory preview (orange) updates in RViz as waypoints are added.
 Execution begins only when START is pressed.
 
+Loop (checkbox under the list): the waypoints are repeated loop_laps times in one
+plan, so the robot drives through the first waypoint each lap without stopping; when
+that batch ends (at rest on the last waypoint) it replans from there and continues
+until the box is unticked (finishes the current batch), STOP or the deadman.
+ponytail: one brief stop every loop_laps laps; seamless would need plans that start
+moving, which the planner does not do.
+
 Operator takeover: pressing a joystick deadman (buttons 6 or 7, interchangeable)
 aborts a running trajectory, so the pad is the emergency stop. Releasing it does
 not -- teleop sends one zero twist and goes silent, which the follower would
@@ -45,7 +52,7 @@ from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QRadioButton, QGroupBox,
     QTableWidget, QTableWidgetItem, QFileDialog,
-    QHeaderView, QAbstractItemView,
+    QHeaderView, QAbstractItemView, QCheckBox,
 )
 
 import rclpy
@@ -88,6 +95,7 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('headless',             False)
         self.declare_parameter('joy_topic',          '/joy')
         self.declare_parameter('abort_buttons',       [6, 7])
+        self.declare_parameter('loop_laps',             20)
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
@@ -433,6 +441,12 @@ class WaypointPanel(QWidget):
         self._table.setMinimumHeight(200)
         root.addWidget(self._table)
 
+        self._chk_loop = QCheckBox('Loop through the waypoints continuously')
+        self._chk_loop.setToolTip(
+            'Repeats the list without stopping at the first waypoint. Untick to stop '
+            'after the current batch of laps; STOP or the joystick deadman stop at once.')
+        root.addWidget(self._chk_loop)
+
         tbl_row = QHBoxLayout()
         self._btn_clear  = QPushButton('Clear All')
         self._btn_remove = QPushButton('Remove Selected')
@@ -585,14 +599,16 @@ class WaypointPanel(QWidget):
             self._update_status(
                 'No pose estimate — is odometry running?', '#c0392b')
             return
-        wps = [pose] + list(self._waypoints)
+        looping = self._chk_loop.isChecked()
+        laps = int(self._node.get_parameter('loop_laps').value) if looping else 1
+        wps = [pose] + list(self._waypoints) * laps
         if not self._node.plan(wps):
             self._update_status('Path planning failed.', '#c0392b')
             return
         self._node.publish_markers(self._waypoints)
         self._node.start()
         self._set_executing(True)
-        self._update_status('Executing…', '#2980b9')
+        self._update_status(f'Looping ({laps} laps per plan)…' if looping else 'Executing…', '#2980b9')
 
     def _on_stop(self) -> None:
         self._node.stop()
@@ -601,6 +617,9 @@ class WaypointPanel(QWidget):
 
     def _on_done(self, ok: bool, why: str) -> None:
         self._set_executing(False)
+        if ok and self._chk_loop.isChecked():
+            self._on_start()                 # next batch of laps from where it stopped
+            return
         if ok:
             self._update_status(f'All waypoints reached. ✓  ({why})', '#27ae60')
         else:
