@@ -139,6 +139,7 @@ install(PROGRAMS
   scripts/wp_follower.py
   scripts/path_trajectory.py
   scripts/vicon_map_odom.py
+  scripts/plan_laser.py
   scripts/crazyflie_imu_bridge.py
   scripts/test_imu.py
   scripts/test_pole_pairs.py
