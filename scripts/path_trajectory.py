@@ -204,6 +204,19 @@ def _timed(s, P, psi, tang, kappa, dpsi, knot_s, v, lin, smooth):
     return Trajectory(ts, pos, vel, acc, np.interp(knot_s, st, ts))
 
 
+def loop_entry(pose, loop):
+    """Index of the loop waypoint to join at: the nearest one still ahead
+    (going towards it does not run against the loop direction), so a robot
+    parked off the loop does not drive to waypoint 0 and turn back on itself."""
+    n = len(loop)
+    def ahead(i):
+        (x0, y0), (x1, y1) = loop[i][:2], loop[(i + 1) % n][:2]
+        return (x0 - pose[0]) * (x1 - x0) + (y0 - pose[1]) * (y1 - y0) > 0.0
+    dist = [math.hypot(w[0] - pose[0], w[1] - pose[1]) for w in loop]
+    cand = [i for i in range(n) if ahead(i)] or range(n)
+    return min(cand, key=dist.__getitem__)
+
+
 def _selftest():
     nan = float('nan')
     lim = dict(v_max=2.0, a_max=3.0, w_max=2.0, alpha_max=5.0, wheel_max=120.0)
@@ -251,6 +264,12 @@ def _selftest():
     assert abs(r.P[-1, 2] - 2.5) < 1e-6 and np.abs(r.V[-1]).max() < 1e-6 and np.abs(r.V[:, :2]).max() == 0
     assert r.peaks()['w'] <= lim['w_max'] * 1.05, r.peaks()
     print(f'rotate    T {r.duration:5.2f} s  peak wz {r.peaks()["w"]:.2f}')
+    # Loop entry: CCW square; just past corner 1 heading to corner 2 -> join at 2,
+    # parked outside near corner 0 -> 0, inside near corner 3's approach -> 3.
+    sq = [(0, 0), (4, 0), (4, 4), (0, 4)]
+    assert loop_entry((4.3, 0.5), sq) == 2, loop_entry((4.3, 0.5), sq)
+    assert loop_entry((-0.5, -0.5), sq) == 0
+    assert loop_entry((1.0, 3.6), sq) == 3
     print('selftest ok')
 
 

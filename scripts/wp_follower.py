@@ -238,14 +238,18 @@ class WaypointFollowerNode(Node):
 
     # ── Path planning ────────────────────────────────────────────────────
 
-    def plan(self, waypoints: list[tuple[float, float, float]]) -> bool:
-        """Plan the timed trajectory (first waypoint = current pose). Thread-safe write."""
+    def plan(self, waypoints: list[tuple[float, float, float]], show_len: float | None = None) -> bool:
+        """Plan the timed trajectory (first waypoint = current pose). Thread-safe write.
+        show_len: draw only the first show_len metres of the path in /plan."""
         try:
             traj = path_trajectory.plan(waypoints, **self._limits)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.get_logger().warn(f'planning failed: {exc}')
             return False
         _, P, V, _ = traj.grid(0.02)
+        if show_len is not None:
+            arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(P[:, :2], axis=0).T))]
+            P, V = P[arc <= show_len], V[arc <= show_len]
         p = traj.peaks()
         self.get_logger().info(
             f'trajectory: {len(waypoints)} points, {traj.duration:.2f} s, peak v {p["v"]:.2f} m/s, '
@@ -617,8 +621,17 @@ class WaypointPanel(QWidget):
             return
         looping = self._chk_loop.isChecked()
         laps = int(self._node.get_parameter('loop_laps').value) if looping else 1
-        wps = [pose] + list(self._waypoints) * laps
-        if not self._node.plan(wps):
+        loop = list(self._waypoints)
+        show = None
+        if looping:
+            i = path_trajectory.loop_entry(pose, loop)
+            loop = loop[i:] + loop[:i]
+            # Draw one lap: a 20-lap marker is ~300 KB latched over Wi-Fi, and its
+            # send held cmd_vel back ~0.2 s at START (rosbag2_2026_10_23-14_44_40).
+            show = math.hypot(loop[0][0] - pose[0], loop[0][1] - pose[1]) + sum(
+                math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(loop, loop[1:] + loop[:1])) * 1.05
+        wps = [pose] + loop * laps
+        if not self._node.plan(wps, show_len=show):
             self._update_status('Path planning failed.', '#c0392b')
             return
         self._node.publish_markers(self._waypoints)
