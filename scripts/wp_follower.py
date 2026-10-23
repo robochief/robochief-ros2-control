@@ -57,6 +57,7 @@ from PyQt5.QtWidgets import (
 
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Joy
@@ -144,6 +145,7 @@ class WaypointFollowerNode(Node):
         self._pose_lock = threading.Lock()
         self._x = self._y = self._yaw = 0.0
         self._pose_ready = False
+        self._pose_stamp = None
 
         # ── Trajectory state (written by Qt thread via plan()) ───────────
         self._path_lock = threading.Lock()
@@ -195,6 +197,7 @@ class WaypointFollowerNode(Node):
             self._y = msg.pose.pose.position.y
             q = msg.pose.pose.orientation
             self._yaw = _yaw(q)
+            self._pose_stamp = Time.from_msg(msg.header.stamp)
             self._pose_ready = True
 
     def _joy_cb(self, msg: Joy) -> None:
@@ -278,17 +281,22 @@ class WaypointFollowerNode(Node):
         if traj is None:
             return
         with self._pose_lock:
-            x, y, yaw = self._x, self._y, self._yaw
+            x, y, yaw, stamp = self._x, self._y, self._yaw, self._pose_stamp
 
         t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9
-        ref, vel, _ = traj.sample(t)
+        _, vel, _ = traj.sample(t)
+        # Vicon arrives ~80 ms late (p95 ~400 ms): compare the pose with where the
+        # plan was at the pose's stamp, not now, or the delay reads as v*delay of
+        # tracking error. rc99's clock is chrony-synced to Vicon.
+        t_pose = min((stamp - self._t0).nanoseconds * 1e-9, t)
+        ref, _, _ = traj.sample(t_pose)
         ex, ey = ref[0] - x, ref[1] - y
         eyaw = _wrap_angle(ref[2] - yaw)
         err = math.hypot(ex, ey)
 
         if err > self._max_err:
             self._finish(False, f'tracking error {err:.2f} m > {self._max_err} m at '
-                                f't={t:.2f} s: stopped')
+                                f't={t:.2f} s (pose age {(t - t_pose) * 1e3:.0f} ms): stopped')
             return
         if t >= traj.duration:
             if err < self._tol_pos and abs(eyaw) < self._tol_hdg:
