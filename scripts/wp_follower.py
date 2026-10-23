@@ -43,6 +43,7 @@ import os
 import signal
 import sys
 import threading
+from collections import deque
 import yaml
 
 import numpy as np
@@ -61,7 +62,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import Joy
+from sensor_msgs.msg import Imu, Joy
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 import path_trajectory
@@ -119,6 +120,7 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('plan_frame',          'odom')
         self.declare_parameter('odom_topic',          '/odom')
         self.declare_parameter('vicon_pose_topic', '/rc99/vicon_pose')
+        self.declare_parameter('imu_topic', '/imu_broadcaster/imu')
         self.declare_parameter('cmd_vel_topic',    '/cmd_vel')
         self.declare_parameter('goal_pose_topic', '/goal_pose')
         self.declare_parameter('arena_x_min', -10.0)
@@ -148,6 +150,7 @@ class WaypointFollowerNode(Node):
         self._x = self._y = self._yaw = 0.0
         self._pose_ready = False
         self._pose_stamp = None
+        self._gyro = deque(maxlen=400)   # (stamp s, wz): 2 s at 200 Hz
 
         # ── Trajectory state (written by Qt thread via plan()) ───────────
         self._path_lock = threading.Lock()
@@ -164,6 +167,9 @@ class WaypointFollowerNode(Node):
             pose_topic = p('vicon_pose_topic').value
             self._sub_pose = self.create_subscription(
                 PoseWithCovarianceStamped, pose_topic, self._pose_cb, 10)
+            # Vicon reaches rc99 in bursts up to ~0.4 s late; the gyro brings
+            # its yaw up to now for the world->body rotation (_yaw_now).
+            self._sub_imu = self.create_subscription(Imu, p('imu_topic').value, self._imu_cb, 50)
         else:
             pose_topic = p('odom_topic').value
             self._sub_pose = self.create_subscription(
@@ -204,6 +210,24 @@ class WaypointFollowerNode(Node):
             self._yaw = _yaw(q)
             self._pose_stamp = Time.from_msg(msg.header.stamp)
             self._pose_ready = True
+
+    def _imu_cb(self, msg: Imu) -> None:
+        self._gyro.append((Time.from_msg(msg.header.stamp).nanoseconds * 1e-9, msg.angular_velocity.z))
+
+    def _yaw_now(self, yaw: float, stamp: Time) -> float:
+        """Pose yaw at `stamp` advanced to now by the gyro samples since then.
+
+        Stadium bag rosbag2_2026_10_23-14_59_47, lap 18: Vicon arrived 300-400 ms
+        late, the rotation used a yaw ~15 deg behind mid-turn and sent the robot
+        sideways at up to 1.45 m/s, which tripped the tracking abort. With the
+        gyro-advanced yaw the replay error was 0.38 m/s, the same as a true yaw.
+        No samples (odom pose source or no IMU) -> yaw unchanged."""
+        t_prev = stamp.nanoseconds * 1e-9
+        for t, wz in list(self._gyro):
+            if t > t_prev:
+                yaw += wz * (t - t_prev)
+                t_prev = t
+        return yaw
 
     def _joy_cb(self, msg: Joy) -> None:
         if self._running and any(b < len(msg.buttons) and msg.buttons[b] for b in self._abort_buttons):
@@ -321,7 +345,8 @@ class WaypointFollowerNode(Node):
         # World-frame feedforward + feedback, then into the body frame.
         vx_w = vel[0] + self._kp_pos * ex
         vy_w = vel[1] + self._kp_pos * ey
-        ct, st = math.cos(yaw), math.sin(yaw)
+        yaw_now = self._yaw_now(yaw, stamp)
+        ct, st = math.cos(yaw_now), math.sin(yaw_now)
         twist = Twist()
         twist.linear.x  =  ct * vx_w + st * vy_w
         twist.linear.y  = -st * vx_w + ct * vy_w
