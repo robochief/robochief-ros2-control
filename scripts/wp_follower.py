@@ -57,10 +57,12 @@ from PyQt5.QtWidgets import (
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Joy
+from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 import path_trajectory
 
@@ -151,6 +153,7 @@ class WaypointFollowerNode(Node):
         self._path_lock = threading.Lock()
         self._traj: path_trajectory.Trajectory | None = None
         self._path_x: np.ndarray | None = None
+        self._path_v: np.ndarray | None = None
         self._path_y: np.ndarray | None = None
         self._t0 = None
 
@@ -170,7 +173,9 @@ class WaypointFollowerNode(Node):
         self._abort_buttons = list(p('abort_buttons').value)
         self._sub_joy = self.create_subscription(Joy, p('joy_topic').value, self._joy_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
-        self._pub_viz = self.create_publisher(MarkerArray, '/plan', 10)
+        # Latched: a late RViz or plan_laser.py still gets the current plan.
+        self._pub_viz = self.create_publisher(
+            MarkerArray, '/plan', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
         self.create_timer(self._dt, self._control_loop)
         self.get_logger().info(f'wp_follower started. Pose source: {pose_topic}')
@@ -240,7 +245,7 @@ class WaypointFollowerNode(Node):
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.get_logger().warn(f'planning failed: {exc}')
             return False
-        _, P, _, _ = traj.grid(0.02)
+        _, P, V, _ = traj.grid(0.02)
         p = traj.peaks()
         self.get_logger().info(
             f'trajectory: {len(waypoints)} points, {traj.duration:.2f} s, peak v {p["v"]:.2f} m/s, '
@@ -248,6 +253,7 @@ class WaypointFollowerNode(Node):
         with self._path_lock:
             self._traj = traj
             self._path_x, self._path_y = P[:, 0], P[:, 1]
+            self._path_v = np.hypot(V[:, 0], V[:, 1])
         return True
 
     # ── Execution control ────────────────────────────────────────────────
@@ -324,12 +330,13 @@ class WaypointFollowerNode(Node):
         self,
         user_waypoints: list[tuple[float, float, float]],
     ) -> None:
-        """Publish path line strip (orange) + waypoint spheres (red)."""
+        """Publish path line strip (green -> yellow -> red with speed up to
+        max_linear_vel; plan_laser.py projects these colours) + waypoint spheres (red)."""
         now = self.get_clock().now().to_msg()
         ma = MarkerArray()
 
         with self._path_lock:
-            px, py = self._path_x, self._path_y
+            px, py, pv = self._path_x, self._path_y, self._path_v
 
         if px is not None:
             m = Marker()
@@ -340,11 +347,12 @@ class WaypointFollowerNode(Node):
             m.action = Marker.ADD
             m.pose.orientation.w = 1.0
             m.scale.x = 0.02
-            m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.55, 0.0, 0.9
-            for vx, vy in zip(px, py):
+            m.color.a = 0.9
+            for vx, vy, sp in zip(px, py, pv / self._limits['v_max']):
                 pt = Point()
                 pt.x, pt.y, pt.z = float(vx), float(vy), 0.01
                 m.points.append(pt)
+                m.colors.append(ColorRGBA(r=min(1.0, 2.0 * sp), g=min(1.0, 2.0 - 2.0 * sp), b=0.0, a=0.9))
             ma.markers.append(m)
 
         if user_waypoints:
