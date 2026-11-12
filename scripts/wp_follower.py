@@ -27,8 +27,10 @@ the current pose and driven immediately; goals arriving mid-run are ignored.
 Planning: path_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
 trajectory that drives through intermediate waypoints and arrives at the goal with
 vx, vy and wz all zero, within the velocity/acceleration/wheel-speed limits below.
-Execution: feedforward of the planned velocity plus P feedback on the pose error
-(both world frame, rotated into the body frame with the measured yaw). The
+Execution: feedforward of the planned velocity (x vel_ff_scale) and acceleration
+(x accel_ff_tau) plus P feedback on the pose error (all world frame, rotated into
+the body frame with the measured yaw). /wp_follower/tracking_error carries the
+along/cross/heading error every tick. The
 reference is a function of time, so if the robot falls more than
 max_tracking_error behind (stuck, wheels slipping) it stops instead of chasing.
 
@@ -60,7 +62,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
-from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Joy
 from std_msgs.msg import ColorRGBA
@@ -102,6 +104,13 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('loop_laps',             20)
         self.declare_parameter('kp_pos',                 1.5)
         self.declare_parameter('kp_heading',             2.0)
+        # Feedforward. The body velocity lags the command by ~120-200 ms and the
+        # open-loop translation reaches ~97.4% of the commanded speed (stadium
+        # 14:59, 2026-10-23): with P only, that leaves ~a*tau/kp wide in the
+        # turns and dv/kp behind. accel_ff_tau [s] adds tau*a_ref, vel_ff_scale
+        # scales v_ref. Defaults keep the plain velocity feedforward.
+        self.declare_parameter('accel_ff_tau',           0.0)
+        self.declare_parameter('vel_ff_scale',           1.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
         # centripetal). 10 m/s^2 is above the measured grip circle (~4-5 m/s^2
         # on rc99), deliberately: slip is to be mitigated separately (2026-10-20).
@@ -132,6 +141,8 @@ class WaypointFollowerNode(Node):
         self._dt      = 1.0 / p('control_rate').value
         self._kp_pos  = p('kp_pos').value
         self._kp_hdg  = p('kp_heading').value
+        self._ff_tau  = p('accel_ff_tau').value
+        self._ff_v    = p('vel_ff_scale').value
         self._limits  = dict(v_max=p('max_linear_vel').value, a_max=p('max_linear_acc').value,
                              w_max=p('max_angular_vel').value, alpha_max=p('max_angular_acc').value,
                              wheel_max=p('max_wheel_speed').value)
@@ -179,6 +190,7 @@ class WaypointFollowerNode(Node):
         self._abort_buttons = list(p('abort_buttons').value)
         self._sub_joy = self.create_subscription(Joy, p('joy_topic').value, self._joy_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
+        self._pub_err = self.create_publisher(Vector3Stamped, '/wp_follower/tracking_error', 10)
         # Latched: a late RViz or plan_laser.py still gets the current plan.
         self._pub_viz = self.create_publisher(
             MarkerArray, '/plan', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -318,15 +330,16 @@ class WaypointFollowerNode(Node):
             x, y, yaw, stamp = self._x, self._y, self._yaw, self._pose_stamp
 
         t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9
-        _, vel, _ = traj.sample(t)
+        _, vel, acc = traj.sample(t)
         # Vicon arrives ~80 ms late (p95 ~400 ms): compare the pose with where the
         # plan was at the pose's stamp, not now, or the delay reads as v*delay of
         # tracking error. rc99's clock is chrony-synced to Vicon.
         t_pose = min((stamp - self._t0).nanoseconds * 1e-9, t)
-        ref, _, _ = traj.sample(t_pose)
+        ref, vel_pose, _ = traj.sample(t_pose)
         ex, ey = ref[0] - x, ref[1] - y
         eyaw = _wrap_angle(ref[2] - yaw)
         err = math.hypot(ex, ey)
+        self._publish_error(stamp, ex, ey, eyaw, vel_pose, ref[2])
 
         if err > self._max_err:
             self._finish(False, f'tracking error {err:.2f} m > {self._max_err} m at '
@@ -343,8 +356,8 @@ class WaypointFollowerNode(Node):
                 return
 
         # World-frame feedforward + feedback, then into the body frame.
-        vx_w = vel[0] + self._kp_pos * ex
-        vy_w = vel[1] + self._kp_pos * ey
+        vx_w = self._ff_v * vel[0] + self._ff_tau * acc[0] + self._kp_pos * ex
+        vy_w = self._ff_v * vel[1] + self._ff_tau * acc[1] + self._kp_pos * ey
         yaw_now = self._yaw_now(yaw, stamp)
         ct, st = math.cos(yaw_now), math.sin(yaw_now)
         twist = Twist()
@@ -352,6 +365,20 @@ class WaypointFollowerNode(Node):
         twist.linear.y  = -st * vx_w + ct * vy_w
         twist.angular.z = vel[2] + self._kp_hdg * eyaw
         self._pub_cmd.publish(twist)
+
+    def _publish_error(self, stamp, ex, ey, eyaw, vel, ref_yaw) -> None:
+        """x = along the plan direction (+ = robot behind), y = cross (+ = robot
+        right of the plan), z = heading error. Direction from the planned velocity,
+        or the planned yaw when (nearly) at rest."""
+        sp = math.hypot(vel[0], vel[1])
+        c, s = (vel[0] / sp, vel[1] / sp) if sp > 0.05 else (math.cos(ref_yaw), math.sin(ref_yaw))
+        m = Vector3Stamped()
+        m.header.stamp = stamp.to_msg()
+        m.header.frame_id = self._plan_frame
+        m.vector.x = ex * c + ey * s
+        m.vector.y = -ex * s + ey * c
+        m.vector.z = eyaw
+        self._pub_err.publish(m)
 
     # ── Visualisation ────────────────────────────────────────────────────
 
