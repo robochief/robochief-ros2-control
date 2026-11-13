@@ -34,6 +34,15 @@ along/cross/heading error every tick. The
 reference is a function of time, so if the robot falls more than
 max_tracking_error behind (stuck, wheels slipping) it stops instead of chasing.
 
+Controlled stop (tracking abort, STOP button): instead of a zero twist, which
+stops the wheels while the body keeps sliding (straight runs 2026-11-13: wheels
+~0 with the body at 4-6 m/s, 0.3-0.4 m sideways drift, 2.7-3.8 m overshoot),
+the follower commands the robot's own velocity -- from the pose history, not the
+wheels -- ramped down at abort_decel along its direction of travel, holding the
+heading at abort. The wheels stay near rolling, so they brake at peak grip
+and the yaw loop keeps authority. abort_decel 0 = the old zero twist. The
+deadman cancels it (operator takeover).
+
 YAML format:
     waypoints:
       - {x: 1.0, y: 0.0, yaw: 0.0}   # yaw in radians; field is optional
@@ -123,6 +132,10 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('max_angular_acc',        6.0)
         self.declare_parameter('max_wheel_speed',      150.0)
         self.declare_parameter('max_tracking_error',     0.5)
+        # Controlled-stop deceleration [m/s^2] (0 = zero twist, the old stop).
+        # Straight runs braked at ~4 m/s^2 without sliding at a_max 3.5; 5.5 slid.
+        # Try 3.5; the default moves there after a validating bag.
+        self.declare_parameter('abort_decel',            0.0)
         self.declare_parameter('settle_timeout',         2.0)
         self.declare_parameter('goal_tolerance_pos',    0.05)
         self.declare_parameter('goal_tolerance_heading', 0.1)
@@ -148,6 +161,7 @@ class WaypointFollowerNode(Node):
                              w_max=p('max_angular_vel').value, alpha_max=p('max_angular_acc').value,
                              wheel_max=p('max_wheel_speed').value)
         self._max_err = p('max_tracking_error').value
+        self._abort_dec = p('abort_decel').value
         self._settle  = p('settle_timeout').value
         self._tol_pos = p('goal_tolerance_pos').value
         self._tol_hdg = p('goal_tolerance_heading').value
@@ -163,6 +177,9 @@ class WaypointFollowerNode(Node):
         self._pose_ready = False
         self._pose_stamp = None
         self._gyro = deque(maxlen=400)   # (stamp s, wz): 2 s at 200 Hz
+        self._hist = deque(maxlen=100)   # (stamp s, x, y): 0.5 s of Vicon, for the abort velocity
+        self._last_vw = (0.0, 0.0)       # last commanded world velocity (fallback)
+        self._brake = None               # controlled stop: (t0 s, vx_w, vy_w, yaw_hold)
 
         # ── Trajectory state (written by Qt thread via plan()) ───────────
         self._path_lock = threading.Lock()
@@ -210,7 +227,8 @@ class WaypointFollowerNode(Node):
 
     @property
     def is_running(self) -> bool:
-        return self._running
+        # Braking counts: a plan starts from rest, so goals wait for the stop.
+        return self._running or self._brake is not None
 
     # ── ROS callbacks ───────────────────────────────────────────────────
 
@@ -223,6 +241,7 @@ class WaypointFollowerNode(Node):
             self._yaw = _yaw(q)
             self._pose_stamp = Time.from_msg(msg.header.stamp)
             self._pose_ready = True
+            self._hist.append((self._pose_stamp.nanoseconds * 1e-9, self._x, self._y))
 
     def _imu_cb(self, msg: Imu) -> None:
         self._gyro.append((Time.from_msg(msg.header.stamp).nanoseconds * 1e-9, msg.angular_velocity.z))
@@ -243,8 +262,14 @@ class WaypointFollowerNode(Node):
         return yaw
 
     def _joy_cb(self, msg: Joy) -> None:
-        if self._running and any(b < len(msg.buttons) and msg.buttons[b] for b in self._abort_buttons):
+        if not any(b < len(msg.buttons) and msg.buttons[b] for b in self._abort_buttons):
+            return
+        if self._running:
             self._finish(False, 'aborted: joystick deadman pressed (operator takeover)')
+        elif self._brake is not None:
+            self._brake = None
+            self._pub_cmd.publish(Twist())
+            self.get_logger().warn('controlled stop cancelled: deadman pressed (operator takeover)')
 
     def in_bounds(self, x: float, y: float) -> bool:
         x_min, x_max, y_min, y_max = self._arena
@@ -300,16 +325,21 @@ class WaypointFollowerNode(Node):
     # ── Execution control ────────────────────────────────────────────────
 
     def start(self) -> None:
+        self._brake = None
         self._t0 = self.get_clock().now()
         self._running = True
 
     def stop(self) -> None:
         self._running = False
-        self._pub_cmd.publish(Twist())
+        self._begin_brake()
 
-    def _finish(self, ok: bool, why: str) -> None:
+    def _finish(self, ok: bool, why: str, brake: bool = False) -> None:
         self._running = False
-        self._pub_cmd.publish(Twist())
+        if brake:
+            self._begin_brake()
+        else:
+            self._brake = None
+            self._pub_cmd.publish(Twist())
         # Separate call sites: rclpy refuses one line logging at two severities.
         if ok:
             self.get_logger().info(why)
@@ -320,7 +350,61 @@ class WaypointFollowerNode(Node):
 
     # ── Control loop (ROS timer) ─────────────────────────────────────────
 
+    def _world_velocity(self, now: float) -> tuple[float, float, float]:
+        """(vx, vy, t): body velocity in the world frame from the last ~0.1 s of
+        poses (the wheels may be spinning or locked) and the time it refers to;
+        the last command at `now` if there is no usable history."""
+        h = list(self._hist)
+        if len(h) >= 2:
+            t1, x1, y1 = h[-1]
+            t0, x0, y0 = next((s for s in reversed(h) if t1 - s[0] >= 0.1), h[0])
+            if t1 - t0 > 0.02 and now - t1 < 0.5:
+                return (x1 - x0) / (t1 - t0), (y1 - y0) / (t1 - t0), 0.5 * (t0 + t1)
+        return (*self._last_vw, now)
+
+    def _begin_brake(self) -> None:
+        if self._abort_dec <= 0.0 or not self._pose_ready:
+            self._brake = None
+            self._pub_cmd.publish(Twist())
+            return
+        # The ramp starts when the velocity was measured (~0.13 s ago with Vicon),
+        # so a robot already sliding under braking is not first pushed forward.
+        now = self.get_clock().now().nanoseconds * 1e-9
+        vx, vy, t_v = self._world_velocity(now)
+        with self._pose_lock:
+            yaw, stamp = self._yaw, self._pose_stamp
+        self._brake = (t_v, vx, vy, self._yaw_now(yaw, stamp))
+        self.get_logger().warn(f'controlled stop from {math.hypot(vx, vy):.2f} m/s at {self._abort_dec} m/s^2')
+        self._brake_tick()
+
+    def _brake_tick(self) -> None:
+        """Ramp the abort velocity to zero along its direction, holding the heading."""
+        b = self._brake
+        if b is None:
+            return
+        t0, vx, vy, yaw_hold = b
+        v0 = math.hypot(vx, vy)
+        dt = self.get_clock().now().nanoseconds * 1e-9 - t0
+        k = max(v0 - self._abort_dec * dt, 0.0) / v0 if v0 > 1e-3 else 0.0
+        if k == 0.0:
+            self._brake = None
+            self._pub_cmd.publish(Twist())
+            self.get_logger().info(f'controlled stop done after {dt:.2f} s')
+            return
+        with self._pose_lock:
+            yaw, stamp = self._yaw, self._pose_stamp
+        yaw_now = self._yaw_now(yaw, stamp)
+        ct, st = math.cos(yaw_now), math.sin(yaw_now)
+        twist = Twist()
+        twist.linear.x  =  k * (ct * vx + st * vy)
+        twist.linear.y  =  k * (-st * vx + ct * vy)
+        twist.angular.z = self._kp_hdg * _wrap_angle(yaw_hold - yaw_now)
+        self._pub_cmd.publish(twist)
+
     def _control_loop(self) -> None:
+        if self._brake is not None:
+            self._brake_tick()
+            return
         if not self._running:
             return
         with self._path_lock:
@@ -344,7 +428,7 @@ class WaypointFollowerNode(Node):
 
         if err > self._max_err:
             self._finish(False, f'tracking error {err:.2f} m > {self._max_err} m at '
-                                f't={t:.2f} s (pose age {(t - t_pose) * 1e3:.0f} ms): stopped')
+                                f't={t:.2f} s (pose age {(t - t_pose) * 1e3:.0f} ms): stopped', brake=True)
             return
         if t >= traj.duration:
             if err < self._tol_pos and abs(eyaw) < self._tol_hdg:
@@ -365,6 +449,7 @@ class WaypointFollowerNode(Node):
         twist.linear.x  =  ct * vx_w + st * vy_w
         twist.linear.y  = -st * vx_w + ct * vy_w
         twist.angular.z = vel[2] + self._kp_hdg * eyaw
+        self._last_vw = (vx_w, vy_w)
         self._pub_cmd.publish(twist)
 
     def _publish_error(self, stamp, ex, ey, eyaw, vel, ref_yaw) -> None:
