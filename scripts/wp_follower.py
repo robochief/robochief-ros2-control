@@ -128,6 +128,9 @@ class WaypointFollowerNode(Node):
         # the yaw loop and the feedback terms.
         self.declare_parameter('max_linear_vel',         8.0)
         self.declare_parameter('max_linear_acc',        10.0)
+        # Braking limit for the planner, 0 = max_linear_acc. rc99 brakes harder
+        # than it accelerates (~4 vs ~3.3 m/s^2 on the 2026-11-13 straights).
+        self.declare_parameter('max_linear_decel',       0.0)
         self.declare_parameter('max_angular_vel',        3.0)
         self.declare_parameter('max_angular_acc',        6.0)
         self.declare_parameter('max_wheel_speed',      150.0)
@@ -159,7 +162,7 @@ class WaypointFollowerNode(Node):
         self._ff_v    = p('vel_ff_scale').value
         self._limits  = dict(v_max=p('max_linear_vel').value, a_max=p('max_linear_acc').value,
                              w_max=p('max_angular_vel').value, alpha_max=p('max_angular_acc').value,
-                             wheel_max=p('max_wheel_speed').value)
+                             wheel_max=p('max_wheel_speed').value, a_dec=p('max_linear_decel').value)
         self._max_err = p('max_tracking_error').value
         self._abort_dec = p('abort_decel').value
         self._settle  = p('settle_timeout').value
