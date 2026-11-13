@@ -151,8 +151,11 @@ def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=15
         W = W[keep]
         raw, idx = _catmull_rom(W[:, :2])
         d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(raw, axis=0).T))]
-        s = np.arange(0.0, d[-1], DS)
-        s = np.r_[s, d[-1]] if d[-1] - s[-1] > 1e-6 else s
+        # Uniform steps that end exactly on the goal. arange + the remainder left a
+        # sliver last step that _profile (one mean ds) braked through in no time: a
+        # ~5 m/s^2 spike at the stop, and the grip check then slowed the whole plan
+        # (18 m straight: 6.90 instead of 7.92 m/s from a start 3.5 mm off).
+        s = np.linspace(0.0, d[-1], max(int(np.ceil(d[-1] / DS)), 2) + 1)
         P = np.c_[np.interp(s, d, raw[:, 0]), np.interp(s, d, raw[:, 1])]
         knot_s = d[idx]
         tang = np.unwrap(np.arctan2(np.gradient(P[:, 1], s), np.gradient(P[:, 0], s)))
@@ -285,6 +288,10 @@ def _selftest():
     assert asym.duration < sym.duration and asym.peaks()['v'] > sym.peaks()['v'], (asym.duration, sym.duration)
     print(f'brake     T {asym.duration:5.2f} s (symmetric {sym.duration:.2f}), peak {asym.peaks()["v"]:.2f} m/s, '
           f'accel {ax.max():.2f} / brake {-ax.min():.2f}')
+    # Plan speed must not hinge on the leftover of length / DS (a 3.5 mm start shift
+    # cost 1 m/s of peak before the uniform resampling).
+    pk = [plan([(x0, 0, 0), (18, 0, 0)], v_max=10, a_max=3.3, a_dec=4.0).peaks()['v'] for x0 in np.linspace(0, 0.02, 9)]
+    assert max(pk) - min(pk) < 0.02, pk
     print('selftest ok')
 
 
