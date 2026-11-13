@@ -108,8 +108,9 @@ class WaypointFollowerNode(Node):
         # open-loop translation reaches ~97.4% of the commanded speed (stadium
         # 14:59, 2026-10-23): with P only, that leaves ~a*tau/kp wide in the
         # turns and dv/kp behind. accel_ff_tau [s] adds tau*a_ref, vel_ff_scale
-        # scales v_ref. Defaults keep the plain velocity feedforward.
-        self.declare_parameter('accel_ff_tau',           0.0)
+        # scales v_ref. Tuned 2026-11-13 (ellipse, 6 m/s): tau 0.25, scale 1.0
+        # (1.026 ran ~6 cm ahead once tau was on).
+        self.declare_parameter('accel_ff_tau',           0.25)
         self.declare_parameter('vel_ff_scale',           1.0)
         # Planner limits. a is the total horizontal acceleration (tangential +
         # centripetal). 10 m/s^2 is above the measured grip circle (~4-5 m/s^2
