@@ -12,7 +12,9 @@
      w_max, alpha_max           yaw rate / yaw acceleration (from dyaw/ds, d2yaw/ds2)
      wheel_max                  every wheel, through the controller's kinematics
    then a forward pass (accelerate from 0) and a backward pass (brake to exactly 0 at
-   the goal), both inside the grip circle sqrt(a_tan^2 + a_lat^2) <= a_max.
+   the goal), both inside the grip circle sqrt(a_tan^2 + a_lat^2) <= a_max. a_dec
+   (default a_max) sets the braking limit separately: on the 2026-11-13 straights
+   rc99 accelerated at only ~3.3 m/s^2 but braked at ~4 without locking.
 4. Jerk: the speed profile is box-filtered over `smooth` seconds, so acceleration
    ramps instead of stepping. The caps are first eroded by the distance covered in
    that window, so the filtered speed still respects them.
@@ -75,13 +77,14 @@ def _catmull_rom(W, step=0.002):
     return np.vstack(out), np.array(idx)
 
 
-def _profile(ds, vcap, a_max, kappa):
-    """Forward/backward passes: speed starts and ends at 0, tangential accel inside the grip circle."""
+def _profile(ds, vcap, a_max, kappa, a_dec=None):
+    """Forward (a_max) / backward (a_dec, braking) passes: speed starts and ends at 0,
+    tangential accel inside the grip circle."""
     v = vcap.copy()
     v[0] = v[-1] = 0.0
-    for rng, prev in ((range(1, len(v)), -1), (range(len(v) - 2, -1, -1), 1)):
+    for rng, prev, a in ((range(1, len(v)), -1, a_max), (range(len(v) - 2, -1, -1), 1, a_dec or a_max)):
         for i in rng:
-            at2 = max(a_max ** 2 - (v[i + prev] ** 2 * kappa[i + prev]) ** 2, 0.0)
+            at2 = max(a ** 2 - (v[i + prev] ** 2 * kappa[i + prev]) ** 2, 0.0)
             v[i] = min(v[i], math.sqrt(v[i + prev] ** 2 + 2.0 * math.sqrt(at2) * ds))
     return v
 
@@ -111,8 +114,9 @@ class Trajectory:
                     wheel=np.abs(wheel_speeds(V[:, 0], V[:, 1], V[:, 2], P[:, 2])).max())
 
 
-def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=150.0, smooth=0.15):
-    """waypoints: [(x, y, yaw), ...], first = current pose. yaw NaN = face along the path."""
+def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=150.0, smooth=0.15, a_dec=0.0):
+    """waypoints: [(x, y, yaw), ...], first = current pose. yaw NaN = face along the path.
+    a_dec: braking limit, 0 = a_max."""
     W = np.array(waypoints, float)
     if len(W) < 2:
         raise ValueError('need at least 2 waypoints')
@@ -171,15 +175,18 @@ def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=15
     # Erode so the box filter below cannot lift the speed above a cap.
     vcap = minimum_filter1d(vcap, size=2 * int(np.ceil(vcap.max() * smooth / ds)) + 1, mode='nearest')
     a_rate = a_max if not rotate_only else alpha_max * BASE_RADIUS * 0.5
+    d_rate = a_dec if a_dec > 0 and not rotate_only else a_rate
+    a_lim = max(a_max, d_rate) if not rotate_only else a_max
     # The box filter re-times braking and cornering against each other, which can
     # push the total past the grip circle by a few tens of %; shrink the
     # tangential budget until the finished trajectory fits.
     for _ in range(6):
-        tr = _timed(s, P, psi, tang, kappa, dpsi, knot_s, _profile(ds, vcap, a_rate, kappa), lin, smooth)
+        tr = _timed(s, P, psi, tang, kappa, dpsi, knot_s, _profile(ds, vcap, a_rate, kappa, d_rate), lin, smooth)
         a_peak = tr.peaks()['a'] if not rotate_only else 0.0
-        if a_peak <= a_max * 1.02:
+        if a_peak <= a_lim * 1.02:
             break
-        a_rate *= a_max / a_peak
+        a_rate *= a_lim / a_peak
+        d_rate *= a_lim / a_peak
     return tr
 
 
@@ -270,6 +277,14 @@ def _selftest():
     assert loop_entry((4.3, 0.5), sq) == 2, loop_entry((4.3, 0.5), sq)
     assert loop_entry((-0.5, -0.5), sq) == 0
     assert loop_entry((1.0, 3.6), sq) == 3
+    # Separate braking limit: accelerates at a_max, brakes at a_dec, so it is faster.
+    st = [(0, 0, 0), (18, 0, 0)]
+    sym, asym = plan(st, v_max=10, a_max=3.3), plan(st, v_max=10, a_max=3.3, a_dec=4.0)
+    ax = asym.A[:, 0]
+    assert 3.2 < ax.max() < 3.4 and 3.9 < -ax.min() < 4.1, (ax.max(), ax.min())
+    assert asym.duration < sym.duration and asym.peaks()['v'] > sym.peaks()['v'], (asym.duration, sym.duration)
+    print(f'brake     T {asym.duration:5.2f} s (symmetric {sym.duration:.2f}), peak {asym.peaks()["v"]:.2f} m/s, '
+          f'accel {ax.max():.2f} / brake {-ax.min():.2f}')
     print('selftest ok')
 
 
