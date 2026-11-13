@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Publishes the arena boundary as a static LINE_STRIP on /arena_boundary."""
+"""Publishes the arena boundary as a static LINE_STRIP on /arena_boundary.
+
+ponytail: display only, despite the name -- it enforces nothing. The real check is
+wp_follower.in_bounds() (rejects waypoints outside arena.yaml). Marked for removal:
+drop it (and its bringup/CMake entries) once nobody uses the RViz rectangle.
+"""
 
 import rclpy
 from rclpy.node import Node
