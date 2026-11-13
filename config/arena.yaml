@@ -1,8 +1,8 @@
-# Arena safety boundary — 20 m × 10 m, origin-centred.
+# Arena safety boundary = the laser-projected arena, 20 m x 10.6 m (map / Vicon frame).
 # Loaded by planner_controller, wp_follower, and arena_boundary (safety.py).
 /**:
   ros__parameters:
     arena_x_min: -10.0
     arena_x_max:  10.0
-    arena_y_min:  -5.0
-    arena_y_max:   5.0
+    arena_y_min:  -4.6
+    arena_y_max:   6.0
