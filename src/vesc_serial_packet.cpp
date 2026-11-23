@@ -134,7 +134,7 @@ bool parse_get_values(const std::vector<uint8_t>& payload, Values& out) {
   read_i16();  // temp_mos
   read_i16();  // temp_motor
   out.current_motor = read_i32() / 100.0f;
-  read_i32();  // current_in
+  out.current_in    = read_i32() / 100.0f;
   read_i32();  // id
   read_i32();  // iq
   read_i16();  // duty_cycle

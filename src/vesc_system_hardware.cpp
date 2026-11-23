@@ -146,6 +146,11 @@ std::vector<hardware_interface::StateInterface> VescSystemHardware::export_state
                             &hw_telem_stamp_[i]);
   }
   interfaces.emplace_back("vesc", "write_us", &hw_write_us_);
+  for (size_t i = 0; i < 3; ++i) {
+    interfaces.emplace_back("vesc", "current_motor_" + std::to_string(i + 1),
+                            &hw_current_motor_[i]);
+    interfaces.emplace_back("vesc", "current_in_" + std::to_string(i + 1), &hw_current_in_[i]);
+  }
   return interfaces;
 }
 
@@ -179,7 +184,9 @@ hardware_interface::return_type VescSystemHardware::read(
     }
 
     if (i == 0) hw_battery_voltage_ = v.v_in;
-    battery_current += v.current_motor;
+    battery_current += v.current_in;
+    hw_current_motor_[i] = v.current_motor;
+    hw_current_in_[i] = v.current_in;
     hw_telem_stamp_[i] = static_cast<double>(transport_->last_update_ns(i)) * 1e-9;
   }
   hw_battery_current_ = battery_current;
