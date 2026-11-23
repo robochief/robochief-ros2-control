@@ -30,8 +30,8 @@ std::vector<uint8_t> make_get_values_selective() {
 }
 
 bool parse_get_values_selective(const std::vector<uint8_t>& payload, Values& out) {
-  // [comm][mask u32][current i32][rpm i32][v_in i16][tacho i32][id u8]
-  constexpr size_t kLen = 1 + 4 + 4 + 4 + 2 + 4 + 1;
+  // [comm][mask u32][current i32][current_in i32][rpm i32][v_in i16][tacho i32][id u8]
+  constexpr size_t kLen = 1 + 4 + 4 + 4 + 4 + 2 + 4 + 1;
   if (payload.size() < kLen || payload[0] != kCommGetValuesSelective) return false;
 
   size_t i = 1;
@@ -50,6 +50,7 @@ bool parse_get_values_selective(const std::vector<uint8_t>& payload, Values& out
 
   if (static_cast<uint32_t>(read_i32()) != kTelemetryMask) return false;
   out.current_motor = read_i32() / 100.0f;
+  out.current_in    = read_i32() / 100.0f;
   out.erpm          = static_cast<float>(read_i32());
   out.v_in          = read_i16() / 10.0f;
   out.tachometer    = read_i32();

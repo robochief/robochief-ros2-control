@@ -6,11 +6,16 @@
 #include "controller_interface/controller_interface.hpp"
 #include "realtime_tools/realtime_publisher.h"
 #include "sensor_msgs/msg/battery_state.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
 
 namespace robochief_ros2_control {
 
 // Reads the "battery/voltage" and "battery/current" state interfaces exported
 // by VescSystemHardware and republishes them as sensor_msgs/BatteryState.
+// With wheel_interface_name set (default "vesc"), it also publishes
+// ~/wheel_currents (Float64MultiArray, A): [motor_1, motor_2, motor_3,
+// in_1, in_2, in_3] from <wheel_interface_name>/current_{motor,in}_N.
+// Empty string = off (hardware without those interfaces).
 class BatteryStateBroadcaster : public controller_interface::ControllerInterface {
 public:
   RCLCPP_SHARED_PTR_DEFINITIONS(BatteryStateBroadcaster)
@@ -34,8 +39,10 @@ public:
 
 private:
   std::string interface_name_ = "battery";
+  std::string wheel_interface_name_ = "vesc";
 
   std::shared_ptr<realtime_tools::RealtimePublisher<sensor_msgs::msg::BatteryState>> rt_pub_;
+  std::shared_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Float64MultiArray>> rt_wheel_pub_;
 };
 
 }  // namespace robochief_ros2_control

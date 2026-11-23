@@ -56,10 +56,15 @@ private:
   std::array<double, 3> hw_velocities_{};
   std::array<double, 3> hw_commands_{};
   // Shared battery bus: voltage from wheel_1's VESC (all three read the same
-  // rail), current is the sum of the three motor currents as a stand-in for
-  // pack current draw.
+  // rail), current is the sum of the three VESCs' input currents, i.e. what
+  // the pack (and its 20 A fuse) supplies; negative = regen into the pack.
   double hw_battery_voltage_{0.0};
   double hw_battery_current_{0.0};
+  // Per wheel, exported under the "vesc" gpio as current_motor_N / current_in_N.
+  // Motor current is the torque-producing one and reads far above the input
+  // current at low duty (launches, low speed).
+  std::array<double, 3> hw_current_motor_{};
+  std::array<double, 3> hw_current_in_{};
 
   // Diagnostics, exported under the "vesc" gpio. telemetry_stamp is when the
   // RX thread received each wheel's latest reply, in CLOCK_MONOTONIC seconds --

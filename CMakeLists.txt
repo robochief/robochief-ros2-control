@@ -21,6 +21,7 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(realtime_tools REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 # crazyflie_imu_hardware talks CRTP to the Crazyflie over USB itself.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
@@ -82,7 +83,7 @@ target_include_directories(battery_state_broadcaster PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 ament_target_dependencies(battery_state_broadcaster
-  controller_interface pluginlib rclcpp rclcpp_lifecycle realtime_tools sensor_msgs
+  controller_interface pluginlib rclcpp rclcpp_lifecycle realtime_tools sensor_msgs std_msgs
 )
 pluginlib_export_plugin_description_file(controller_interface plugins/battery_state_broadcaster_plugin.xml)
 

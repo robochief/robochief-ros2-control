@@ -14,19 +14,23 @@ TEST(VescPacket, Crc16XmodemKnownVector) {
 }
 
 TEST(VescPacket, MakeGetValuesSelective) {
+  // mask 0x0002218C: bits 2, 3, 7, 8, 13, 17
   EXPECT_EQ(make_get_values_selective(),
-            (std::vector<uint8_t>{50, 0x00, 0x02, 0x21, 0x84}));
+            (std::vector<uint8_t>{50, 0x00, 0x02, 0x21, 0x8C}));
 }
 
-// A reply captured from VESC 3 on rc99 (2026-09-29), robot at rest.
+// Synthetic reply in the 24-byte layout (the 2026-09-29 capture from VESC 3
+// predates bit 3; replace with a real capture once rc99 runs this mask):
+// current_motor 0, current_in 0, rpm 0, v_in 39.0 V, tacho 4, id 3.
 static const std::vector<uint8_t> kReply = {
-    0x32, 0x00, 0x02, 0x21, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x01, 0x86, 0x00, 0x00, 0x00, 0x04, 0x03};
+    0x32, 0x00, 0x02, 0x21, 0x8C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x86, 0x00, 0x00, 0x00, 0x04, 0x03};
 
-TEST(VescPacket, ParseCapturedReply) {
+TEST(VescPacket, ParseReply) {
   Values v;
   ASSERT_TRUE(parse_get_values_selective(kReply, v));
   EXPECT_FLOAT_EQ(v.current_motor, 0.0f);
+  EXPECT_FLOAT_EQ(v.current_in, 0.0f);
   EXPECT_FLOAT_EQ(v.erpm, 0.0f);
   EXPECT_NEAR(v.v_in, 39.0f, 1e-4);
   EXPECT_EQ(v.tachometer, 4);
@@ -35,15 +39,17 @@ TEST(VescPacket, ParseCapturedReply) {
 
 TEST(VescPacket, ParseSignedFields) {
   std::vector<uint8_t> p = kReply;
-  // current -12.34 A, rpm -2000, tacho -7
-  const uint8_t cur[] = {0xFF, 0xFF, 0xFB, 0x2E}, rpm[] = {0xFF, 0xFF, 0xF8, 0x30},
-                tach[] = {0xFF, 0xFF, 0xFF, 0xF9};
+  // current_motor -12.34 A, current_in -3.21 A (regen), rpm -2000, tacho -7
+  const uint8_t cur[] = {0xFF, 0xFF, 0xFB, 0x2E}, cin[] = {0xFF, 0xFF, 0xFE, 0xBF},
+                rpm[] = {0xFF, 0xFF, 0xF8, 0x30}, tach[] = {0xFF, 0xFF, 0xFF, 0xF9};
   std::copy(cur, cur + 4, p.begin() + 5);
-  std::copy(rpm, rpm + 4, p.begin() + 9);
-  std::copy(tach, tach + 4, p.begin() + 15);
+  std::copy(cin, cin + 4, p.begin() + 9);
+  std::copy(rpm, rpm + 4, p.begin() + 13);
+  std::copy(tach, tach + 4, p.begin() + 19);
   Values v;
   ASSERT_TRUE(parse_get_values_selective(p, v));
   EXPECT_NEAR(v.current_motor, -12.34f, 1e-4);
+  EXPECT_NEAR(v.current_in, -3.21f, 1e-4);
   EXPECT_FLOAT_EQ(v.erpm, -2000.0f);
   EXPECT_EQ(v.tachometer, -7);
 }
@@ -55,7 +61,7 @@ TEST(VescPacket, ParseRejects) {
   p[0] = 4;
   EXPECT_FALSE(parse_get_values_selective(p, v));
   p = kReply;
-  p[4] = 0x85;  // different mask echoed: layout would not match
+  p[4] = 0x84;  // old mask (no bit 3) echoed: layout would not match
   EXPECT_FALSE(parse_get_values_selective(p, v));
 }
 
@@ -205,7 +211,7 @@ TEST(VescSerialPacket, ParseGetValuesRoundTrip) {
   push_i16(250);    // temp_mos = 25.0 C
   push_i16(300);    // temp_motor = 30.0 C
   push_i32(500);    // current_motor = 5.0 A
-  push_i32(400);    // current_in (skip)
+  push_i32(400);    // current_in = 4.0 A
   push_i32(0);      // id (skip)
   push_i32(0);      // iq (skip)
   push_i16(100);    // duty_cycle = 0.1
@@ -222,6 +228,7 @@ TEST(VescSerialPacket, ParseGetValuesRoundTrip) {
   Values out;
   ASSERT_TRUE(parse_get_values(p, out));
   EXPECT_NEAR(out.current_motor, 5.0f, 0.01f);
+  EXPECT_NEAR(out.current_in, 4.0f, 0.01f);
   EXPECT_NEAR(out.erpm, 10000.0f, 0.1f);
   EXPECT_NEAR(out.v_in, 42.0f, 0.01f);
   EXPECT_EQ(out.tachometer, 5000);

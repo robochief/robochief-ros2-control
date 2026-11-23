@@ -75,6 +75,13 @@
          Crazyflie over USB itself, in its own thread; see
          CrazyflieImuHardware's doc comment. log_period_ms 2 = 500 Hz (1 is the
          floor). rx_thread_priority is the reader's SCHED_FIFO priority. -->
+        <!-- Per wheel: motor (torque) and input (battery-side) current, A. -->
+        <state_interface name="current_motor_1"/>
+        <state_interface name="current_motor_2"/>
+        <state_interface name="current_motor_3"/>
+        <state_interface name="current_in_1"/>
+        <state_interface name="current_in_2"/>
+        <state_interface name="current_in_3"/>
     <xacro:if value="${use_crazyflie_imu}">
     <ros2_control name="CrazyflieImu" type="sensor">
       <hardware>

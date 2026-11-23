@@ -20,16 +20,20 @@ enum class CanId : uint8_t {
 constexpr uint8_t kCommGetValuesSelective = 50;
 
 // GET_VALUES_SELECTIVE field mask: only what VescSystemHardware reads.
-// Bits follow COMM_GET_VALUES' field order: 2 avg motor current, 7 rpm,
-// 8 v_in, 13 tachometer, 17 controller_id. The reply is 20 bytes, i.e. 3
-// FILL_RX_BUFFER frames + 1 PROCESS_RX_BUFFER, against 12 frames for a full
-// GET_VALUES -- measured on rc99 (2026-09-29): 333 Hz/wheel at 1.0 ms round
-// trip, vs 142 Hz/wheel at 2.4 ms for the full reply.
+// Bits follow COMM_GET_VALUES' field order: 2 avg motor current, 3 avg input
+// current, 7 rpm, 8 v_in, 13 tachometer, 17 controller_id. The reply is 24
+// bytes, i.e. 4 FILL_RX_BUFFER frames + 1 PROCESS_RX_BUFFER, against 12 frames
+// for a full GET_VALUES. Without bit 3 (20 bytes, 3 + 1 frames) rc99 measured
+// 333 Hz/wheel at 1.0 ms round trip, vs 142 Hz/wheel at 2.4 ms for the full
+// reply (2026-09-29); re-measure the rate with bit 3 on.
 constexpr uint32_t kTelemetryMask =
-    (1u << 2) | (1u << 7) | (1u << 8) | (1u << 13) | (1u << 17);
+    (1u << 2) | (1u << 3) | (1u << 7) | (1u << 8) | (1u << 13) | (1u << 17);
 
 struct Values {
   float   current_motor = 0.0f;  // A, averaged since the previous request
+  // A drawn from the battery (negative = regen), averaged likewise. Roughly
+  // current_motor x duty, so far smaller than it at low speed.
+  float   current_in    = 0.0f;
   float   erpm          = 0.0f;  // electrical RPM
   float   v_in          = 0.0f;  // V
   int32_t tachometer    = 0;     // signed, 6 counts per electrical revolution
