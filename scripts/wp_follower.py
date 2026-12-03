@@ -53,6 +53,7 @@ more than dispatch_max_lead ahead (clock sanity), within the limits below,
 starting within dispatch_start_tol of where the robot will be at that time --
 and answered on status_topic (std_msgs/String, JSON keyed by t_start_ns):
   traj_ack / traj_nack   accepted (will start at t_start) / rejected, with reason
+                         (every event also carries the robot's pose [x, y, yaw])
   exec_begin             switched to it; late_ms = how far past t_start that tick was
   done / aborted         goal reached / stopped (tracking error, deadman, STOP)
 Until t_start the robot keeps driving its current plan, so a replan takes over
@@ -395,9 +396,13 @@ class WaypointFollowerNode(Node):
     # ── Dispatch (plans timed by the fleet planner) ──────────────────────
 
     def _status(self, event: str, t_start: Time, **kw) -> None:
+        # pose: where the robot is (plan_frame), so after an abort the planner
+        # knows where it stopped and can reserve that spot instead of its plan.
+        pose = self.pose
         msg = String()
         msg.data = json.dumps({'event': event, 't_start_ns': t_start.nanoseconds,
-                               'now_ns': self.get_clock().now().nanoseconds, **kw})
+                               'now_ns': self.get_clock().now().nanoseconds,
+                               'pose': None if pose is None else [round(v, 4) for v in pose], **kw})
         self._pub_status.publish(msg)
 
     def _end_dispatch(self, ok: bool, why: str) -> None:
