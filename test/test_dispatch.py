@@ -146,6 +146,24 @@ def main():
     assert abs(robot.x) < 0.03 and abs(robot.y) < 0.03, (robot.x, robot.y)
     print(f'ack -> exec_begin (late {late} ms) -> done, chained plan kept; '
           f'max tracking error {max(errs) * 100:.1f} cm, final x {robot.x * 100:.1f} cm')
+    # A plan that ends while still braking (last sample a = -1 m/s^2, as dispatched
+    # catmull_rom plans do) must still settle on its goal: past the end the
+    # follower drops the feedforward. With it kept, accel_ff_tau 0.25 against
+    # kp 1.5 parked the robot 0.25 * 1 / 1.5 = 17 cm short (rc00/rc08, 2026-12-03).
+    fol._ff_tau = 0.25
+    x0 = robot.x
+    msg = straight(x0, x0, 1.0, now(0.4))
+    for k, pt in enumerate(msg.points):
+        s_ = min(k * 0.02, 1.0)
+        pt.transforms[0].translation.x = x0 + s_ - 0.5 * s_ * s_         # v = 1 - t, a = -1 to the end
+        pt.velocities[0].linear.x = 1.0 - s_
+    events.clear()
+    pub.publish(msg)
+    spin(4.5)
+    ev = [e['event'] for e in events]
+    assert ev == ['traj_ack', 'exec_begin', 'done'], ev
+    assert abs(robot.x - (x0 + 0.5)) < 0.03, robot.x - (x0 + 0.5)
+    print(f'plan ending mid-brake: settled {(robot.x - x0 - 0.5) * 100:+.1f} cm from its goal')
     print('dispatch selftest ok')
     rclpy.shutdown()
 

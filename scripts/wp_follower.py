@@ -592,6 +592,13 @@ class WaypointFollowerNode(Node):
 
         t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9
         _, vel, acc = traj.sample(t)
+        if t >= traj.duration:
+            # Past the end the reference is at rest: no feedforward. sample()
+            # clips to the last sample, and a plan whose last sample still has
+            # braking in it (dispatched catmull_rom plans: ~0.9 m/s^2) would
+            # otherwise push back with accel_ff_tau * a against the P term and
+            # park the robot tau*a/kp short: 13-14 cm on rc00/rc08, 2026-12-03.
+            vel, acc = np.zeros(3), np.zeros(3)
         # Vicon arrives ~80 ms late (p95 ~400 ms): compare the pose with where the
         # plan was at the pose's stamp, not now, or the delay reads as v*delay of
         # tracking error. rc99's clock is chrony-synced to Vicon.
