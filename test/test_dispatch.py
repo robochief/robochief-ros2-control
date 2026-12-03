@@ -164,6 +164,38 @@ def main():
     assert ev == ['traj_ack', 'exec_begin', 'done'], ev
     assert abs(robot.x - (x0 + 0.5)) < 0.03, robot.x - (x0 + 0.5)
     print(f'plan ending mid-brake: settled {(robot.x - x0 - 0.5) * 100:+.1f} cm from its goal')
+    # Pose jump guard: the robot's pose source reports it 1 m off (a mis-fit
+    # Vicon object). One bad sample is ignored; a persistent one stops the plan.
+    fol._ff_tau = 0.0
+    real_publish, bad = robot.pub.publish, {'n': 0, 'stuck': False}
+
+    def corrupted(m):
+        if bad['stuck'] or bad['n'] > 0:
+            m.pose.pose.position.y += 1.0
+            bad['n'] -= 1
+        real_publish(m)
+    robot.pub.publish = corrupted
+    for case in ('one bad sample', 'stuck 1 m off'):
+        x0 = robot.x
+        events.clear()
+        pub.publish(straight(x0, x0 + 1.5, 3.0, now(0.4)))
+        spin(1.4)                                          # mid-plan
+        t_bad = time.monotonic()
+        if case == 'one bad sample':
+            bad['n'] = 1
+        else:
+            bad['stuck'] = True
+        spin(3.5)
+        ev = [(e['event'], e.get('reason', '')) for e in events]
+        if case == 'one bad sample':
+            assert [e for e, _ in ev] == ['traj_ack', 'exec_begin', 'done'], ev
+            print(f'pose jump guard, {case}: ignored, plan done ({robot.x - x0:.2f} m driven)')
+        else:
+            assert ev[-1][0] == 'aborted' and 'jumping' in ev[-1][1], ev
+            assert robot.cmd == (0.0, 0.0, 0.0), robot.cmd
+            print(f'pose jump guard, {case}: {ev[-1][1]}; robot commanded to stop')
+            bad['stuck'] = False
+    robot.pub.publish = real_publish
     print('dispatch selftest ok')
     rclpy.shutdown()
 

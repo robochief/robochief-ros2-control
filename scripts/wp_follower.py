@@ -156,6 +156,15 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('max_angular_acc',        6.0)
         self.declare_parameter('max_wheel_speed',      150.0)
         self.declare_parameter('max_tracking_error',     0.5)
+        # Pose jump guard (while driving a plan): a pose further than
+        # pose_jump_dist + (|v_cmd| + 1 m/s)*dt or pose_jump_yaw + w_max*dt from the last
+        # accepted one is ignored; pose_jump_abort of them in a row stop the
+        # robot. 2026-12-03: Vicon fitted rc00's object onto rc08's markers --
+        # yaw 86 -> 7 deg, then a 2.6 m position jump -- and the follower,
+        # trusting it, turned rc00 by ~60 deg at speed.
+        self.declare_parameter('pose_jump_dist',         0.3)
+        self.declare_parameter('pose_jump_yaw',          0.5)
+        self.declare_parameter('pose_jump_abort',         10)
         # Controlled-stop deceleration [m/s^2] (0 = zero twist, the old stop).
         # Straight runs braked at ~4 m/s^2 without sliding at a_max 3.5; 5.5 slid.
         # Try 3.5; the default moves there after a validating bag.
@@ -196,6 +205,10 @@ class WaypointFollowerNode(Node):
                              w_max=p('max_angular_vel').value, alpha_max=p('max_angular_acc').value,
                              wheel_max=p('max_wheel_speed').value, a_dec=p('max_linear_decel').value)
         self._max_err = p('max_tracking_error').value
+        self._jump_dist = p('pose_jump_dist').value
+        self._jump_yaw = p('pose_jump_yaw').value
+        self._jump_abort = p('pose_jump_abort').value
+        self._jumps = 0
         self._abort_dec = p('abort_decel').value
         self._settle  = p('settle_timeout').value
         self._tol_pos = p('goal_tolerance_pos').value
@@ -284,14 +297,41 @@ class WaypointFollowerNode(Node):
 
     def _pose_cb(self, msg) -> None:
         """Odometry or PoseWithCovarianceStamped: both carry .pose.pose."""
+        x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
+        yaw = _yaw(msg.pose.pose.orientation)
+        stamp = Time.from_msg(msg.header.stamp)
+        if self._running and self._pose_ready and self._jump_guard(x, y, yaw, stamp):
+            return
         with self._pose_lock:
-            self._x = msg.pose.pose.position.x
-            self._y = msg.pose.pose.position.y
-            q = msg.pose.pose.orientation
-            self._yaw = _yaw(q)
-            self._pose_stamp = Time.from_msg(msg.header.stamp)
+            self._x, self._y, self._yaw = x, y, yaw
+            self._pose_stamp = stamp
             self._pose_ready = True
             self._hist.append((self._pose_stamp.nanoseconds * 1e-9, self._x, self._y))
+
+    def _jump_guard(self, x, y, yaw, stamp) -> bool:
+        """True = drop this pose: it is further from the last accepted one than
+        the robot can move in the time between them (a mis-fit or swapped
+        Vicon object). pose_jump_abort in a row stop the plan."""
+        dt = max((stamp - self._pose_stamp).nanoseconds * 1e-9, 0.0)
+        jump = math.hypot(x - self._x, y - self._y)
+        turn = abs(_wrap_angle(yaw - self._yaw))
+        # Allowance from what the robot is doing (its commanded speed + 1 m/s),
+        # not v_max: at v_max (8 m/s) a 1 m offset that stays became plausible
+        # after ~90 ms, before pose_jump_abort samples had gone by. A real
+        # dropout of 0.3 s at 3 m/s (0.9 m) still fits: 0.3 + 4 * 0.3 = 1.5 m.
+        speed = math.hypot(*self._last_vw) + 1.0
+        if (jump <= self._jump_dist + speed * dt
+                and turn <= self._jump_yaw + self._limits['w_max'] * dt):
+            self._jumps = 0
+            return False
+        self._jumps += 1
+        if self._jumps == 1:
+            self.get_logger().warn(f'pose jump ignored: {jump:.2f} m / {math.degrees(turn):.0f} deg in {dt * 1e3:.0f} ms')
+        if self._jumps >= self._jump_abort:
+            self._jumps = 0
+            self._finish(False, f'pose source jumping ({self._jump_abort} samples in a row, last {jump:.2f} m / '
+                                f'{math.degrees(turn):.0f} deg): stopped', brake=True)
+        return True
 
     def _imu_cb(self, msg: Imu) -> None:
         self._gyro.append((Time.from_msg(msg.header.stamp).nanoseconds * 1e-9, msg.angular_velocity.z))
