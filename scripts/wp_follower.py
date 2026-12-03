@@ -43,12 +43,29 @@ heading at abort. The wheels stay near rolling, so they brake at peak grip
 and the yaw loop keeps authority. abort_decel 0 = the old zero twist. The
 deadman cancels it (operator takeover).
 
+Dispatch (fleet planner, e.g. robochief-dispatcher): a MultiDOFJointTrajectory on
+trajectory_topic is a plan timed elsewhere -- SIPP reserved space-time along it --
+so it is tracked exactly as given (path_trajectory.from_samples, no re-timing).
+header.stamp is the absolute start time (chrony-synced clocks); points carry
+time_from_start, transforms[0] (x, y, yaw), optionally velocities[0] /
+accelerations[0]. On receipt it is checked -- frame, start not passed and not
+more than dispatch_max_lead ahead (clock sanity), within the limits below,
+starting within dispatch_start_tol of where the robot will be at that time --
+and answered on status_topic (std_msgs/String, JSON keyed by t_start_ns):
+  traj_ack / traj_nack   accepted (will start at t_start) / rejected, with reason
+  exec_begin             switched to it; late_ms = how far past t_start that tick was
+  done / aborted         goal reached / stopped (tracking error, deadman, STOP)
+Until t_start the robot keeps driving its current plan, so a replan takes over
+seamlessly; a later plan replaces a pending one. The reference is evaluated at
+the true time since t_start, so the up-to-one-tick switch delay costs no accuracy.
+
 YAML format:
     waypoints:
       - {x: 1.0, y: 0.0, yaw: 0.0}   # yaw in radians; field is optional
       - {x: 2.0, y: 1.5}              # yaw inferred from chord direction
 """
 
+import json
 import math
 import os
 import signal
@@ -74,7 +91,8 @@ from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Joy
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, String
+from trajectory_msgs.msg import MultiDOFJointTrajectory
 from visualization_msgs.msg import Marker, MarkerArray
 import path_trajectory
 
@@ -149,6 +167,17 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('imu_topic', '/imu_broadcaster/imu')
         self.declare_parameter('cmd_vel_topic',    '/cmd_vel')
         self.declare_parameter('goal_pose_topic', '/goal_pose')
+        self.declare_parameter('trajectory_topic', '/wp_follower/trajectory')
+        self.declare_parameter('status_topic',     '/wp_follower/status')
+        # A dispatched plan starting further ahead than this means the clocks
+        # disagree, not a planner that thinks that far ahead.
+        self.declare_parameter('dispatch_max_lead',      5.0)
+        # Its first point vs where the robot will be at t_start (the current
+        # plan's reference then, or the pose when idle).
+        self.declare_parameter('dispatch_start_tol',     0.2)
+        # Slack on the limit check: finite-difference peaks of sampled plans
+        # run a few % over the analytic ones.
+        self.declare_parameter('dispatch_limit_tol',     1.05)
         self.declare_parameter('arena_x_min', -10.0)
         self.declare_parameter('arena_x_max',  10.0)
         self.declare_parameter('arena_y_min',  -5.0)
@@ -169,6 +198,9 @@ class WaypointFollowerNode(Node):
         self._tol_pos = p('goal_tolerance_pos').value
         self._tol_hdg = p('goal_tolerance_heading').value
         self._plan_frame = p('plan_frame').value
+        self._max_lead = p('dispatch_max_lead').value
+        self._start_tol = p('dispatch_start_tol').value
+        self._limit_tol = p('dispatch_limit_tol').value
         self._arena = (
             p('arena_x_min').value, p('arena_x_max').value,
             p('arena_y_min').value, p('arena_y_max').value,
@@ -193,6 +225,10 @@ class WaypointFollowerNode(Node):
         self._t0 = None
 
         self._running = False  # GIL-safe bool flag
+        # Dispatch: (t_start Time, Trajectory) waiting for its start, and the
+        # t_start of the dispatched plan being driven (None = a panel/RViz plan).
+        self._pending = None
+        self._dispatched = None
 
         # ── ROS interfaces ───────────────────────────────────────────────
         if p('use_vicon').value:
@@ -212,6 +248,9 @@ class WaypointFollowerNode(Node):
         self._sub_joy = self.create_subscription(Joy, p('joy_topic').value, self._joy_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
         self._pub_err = self.create_publisher(Vector3Stamped, '/wp_follower/tracking_error', 10)
+        self._sub_traj = self.create_subscription(
+            MultiDOFJointTrajectory, p('trajectory_topic').value, self._traj_cb, 10)
+        self._pub_status = self.create_publisher(String, p('status_topic').value, 10)
         # Latched: a late RViz or plan_laser.py still gets the current plan.
         self._pub_viz = self.create_publisher(
             MarkerArray, '/plan', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -334,10 +373,12 @@ class WaypointFollowerNode(Node):
 
     def stop(self) -> None:
         self._running = False
+        self._end_dispatch(False, 'stopped')
         self._begin_brake()
 
     def _finish(self, ok: bool, why: str, brake: bool = False) -> None:
         self._running = False
+        self._end_dispatch(ok, why)
         if brake:
             self._begin_brake()
         else:
@@ -350,6 +391,97 @@ class WaypointFollowerNode(Node):
         else:
             self.get_logger().warn(why)
         self._on_done_cb(ok, why)
+
+    # ── Dispatch (plans timed by the fleet planner) ──────────────────────
+
+    def _status(self, event: str, t_start: Time, **kw) -> None:
+        msg = String()
+        msg.data = json.dumps({'event': event, 't_start_ns': t_start.nanoseconds,
+                               'now_ns': self.get_clock().now().nanoseconds, **kw})
+        self._pub_status.publish(msg)
+
+    def _end_dispatch(self, ok: bool, why: str) -> None:
+        # Reaching the goal keeps a plan already sent for afterwards; an abort
+        # drops it -- the robot has left its schedule, the planner must replan.
+        if not ok:
+            self._pending = None
+        if self._dispatched is not None:
+            self._status('done' if ok else 'aborted', self._dispatched, reason=why)
+            self._dispatched = None
+
+    def _traj_cb(self, msg: MultiDOFJointTrajectory) -> None:
+        t_start = Time.from_msg(msg.header.stamp)
+        try:
+            traj = self._check_dispatch(msg, t_start)
+        except ValueError as exc:
+            self.get_logger().warn(f'dispatched trajectory rejected: {exc}')
+            self._status('traj_nack', t_start, reason=str(exc))
+            return
+        self._pending = (t_start, traj)
+        self._status('traj_ack', t_start, duration=traj.duration)
+
+    def _check_dispatch(self, msg: MultiDOFJointTrajectory, t_start: Time) -> path_trajectory.Trajectory:
+        """The dispatched plan as a Trajectory, or ValueError(why it is refused)."""
+        if msg.header.frame_id.lstrip('/') != self._plan_frame:
+            raise ValueError(f'frame "{msg.header.frame_id}", plans are in "{self._plan_frame}"')
+        if self._brake is not None:
+            raise ValueError('braking (controlled stop in progress)')
+        if self._running and self._dispatched is None:
+            raise ValueError('busy driving a panel/RViz plan')
+        lead = (t_start - self.get_clock().now()).nanoseconds * 1e-9
+        if lead < 0.0:
+            raise ValueError(f'start already passed by {-lead * 1e3:.0f} ms')
+        if lead > self._max_lead:
+            raise ValueError(f'start {lead:.1f} s ahead > {self._max_lead} s: clocks out of sync?')
+        pts = msg.points
+        if any(not pt.transforms for pt in pts):
+            raise ValueError('a point without transforms[0]')
+        ts = [pt.time_from_start.sec + pt.time_from_start.nanosec * 1e-9 for pt in pts]
+        P = [(pt.transforms[0].translation.x, pt.transforms[0].translation.y,
+              _yaw(pt.transforms[0].rotation)) for pt in pts]
+        V = A = None
+        if all(pt.velocities for pt in pts):
+            V = [(pt.velocities[0].linear.x, pt.velocities[0].linear.y, pt.velocities[0].angular.z) for pt in pts]
+        if all(pt.accelerations for pt in pts):
+            A = [(pt.accelerations[0].linear.x, pt.accelerations[0].linear.y,
+                  pt.accelerations[0].angular.z) for pt in pts]
+        traj = path_trajectory.from_samples(ts, P, V, A)   # ValueError on bad samples
+
+        lim, k, pk = self._limits, self._limit_tol, traj.peaks()
+        for name, peak, cap in (('v', pk['v'], lim['v_max']), ('wheel', pk['wheel'], lim['wheel_max']),
+                                ('a', pk['a'], max(lim['a_max'], lim['a_dec'])), ('wz', pk['w'], lim['w_max'])):
+            if peak > cap * k:
+                raise ValueError(f'peak {name} {peak:.2f} over the limit {cap:.2f}')
+
+        # Where the robot will be at t_start: on the plan active then (a pending
+        # one that starts earlier, else the current one), or parked.
+        base = self._pending if self._pending and self._pending[0] <= t_start else (
+            (self._t0, self._traj) if self._running else None)
+        if base is not None:
+            expect = base[1].sample((t_start - base[0]).nanoseconds * 1e-9)[0][:2]
+        else:
+            pose = self.pose
+            if pose is None:
+                raise ValueError('no pose yet')
+            expect = pose[:2]
+        gap = math.hypot(traj.P[0, 0] - expect[0], traj.P[0, 1] - expect[1])
+        if gap > self._start_tol:
+            raise ValueError(f'starts {gap:.2f} m from where the robot will be (> {self._start_tol} m)')
+        return traj
+
+    def _begin_dispatched(self, t_start: Time, traj: path_trajectory.Trajectory) -> None:
+        P, V = traj.P, traj.V
+        with self._path_lock:
+            self._traj = traj
+            self._path_x, self._path_y = P[:, 0], P[:, 1]
+            self._path_v = np.hypot(V[:, 0], V[:, 1])
+        self._brake = None
+        self._t0 = t_start
+        self._dispatched = t_start
+        self._running = True
+        late = (self.get_clock().now() - t_start).nanoseconds * 1e-6
+        self._status('exec_begin', t_start, late_ms=round(late, 1))
+        self.publish_markers([])
 
     # ── Control loop (ROS timer) ─────────────────────────────────────────
 
@@ -408,6 +540,10 @@ class WaypointFollowerNode(Node):
         if self._brake is not None:
             self._brake_tick()
             return
+        pend = self._pending
+        if pend is not None and self.get_clock().now() >= pend[0]:
+            self._pending = None
+            self._begin_dispatched(*pend)
         if not self._running:
             return
         with self._path_lock:

@@ -33,6 +33,7 @@
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>tf_transformations</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
   <exec_depend>python3-pyqt5</exec_depend>
   <!-- scripts/crazyflie_imu_bridge.py + test_imu.py: standalone diagnostics only -->
   <exec_depend>python3-zmq</exec_depend>

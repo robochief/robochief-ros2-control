@@ -114,6 +114,26 @@ class Trajectory:
                     wheel=np.abs(wheel_speeds(V[:, 0], V[:, 1], V[:, 2], P[:, 2])).max())
 
 
+def from_samples(ts, P, V=None, A=None):
+    """Trajectory from a plan timed elsewhere (the fleet dispatcher), used as given.
+
+    No re-timing: a fleet planner reserved space-time along exactly this schedule,
+    so the robot must be at P(t) at t, not wherever this module's own speed profile
+    would put it. ts: s from the plan start, strictly increasing. P: [x, y, yaw]
+    (yaw unwrapped here, so a +-pi crossing does not spin the robot). V, A default
+    to finite differences of P and V."""
+    ts = np.asarray(ts, float)
+    P = np.array(P, float)
+    if len(ts) < 2 or P.shape != (len(ts), 3):
+        raise ValueError(f'need >= 2 samples of [x, y, yaw], got {P.shape}')
+    if ts[0] < 0.0 or np.any(np.diff(ts) <= 0.0):
+        raise ValueError('sample times must start >= 0 and strictly increase')
+    P[:, 2] = np.unwrap(P[:, 2])
+    V = np.gradient(P, ts, axis=0) if V is None else np.asarray(V, float)
+    A = np.gradient(V, ts, axis=0) if A is None else np.asarray(A, float)
+    return Trajectory(ts, P, V, A, knots=np.array([ts[0], ts[-1]]))
+
+
 def plan(waypoints, v_max=2.0, a_max=3.0, w_max=3.0, alpha_max=6.0, wheel_max=150.0, smooth=0.15, a_dec=0.0):
     """waypoints: [(x, y, yaw), ...], first = current pose. yaw NaN = face along the path.
     a_dec: braking limit, 0 = a_max."""
@@ -292,6 +312,23 @@ def _selftest():
     # cost 1 m/s of peak before the uniform resampling).
     pk = [plan([(x0, 0, 0), (18, 0, 0)], v_max=10, a_max=3.3, a_dec=4.0).peaks()['v'] for x0 in np.linspace(0, 0.02, 9)]
     assert max(pk) - min(pk) < 0.02, pk
+    # Dispatched plans: 50 Hz samples with yaw wrapped to +-pi (as a wire format
+    # carries it) must replay the plan they came from, without a 2*pi spin.
+    src = plan([(0, 0, 3.0), (3, 0, nan), (3, 3, -3.0)], **lim)
+    ts = np.arange(0.0, src.duration, 0.02)
+    smp = np.array([src.sample(t)[0] for t in ts])
+    smp[:, 2] = (smp[:, 2] + math.pi) % (2 * math.pi) - math.pi
+    rp = from_samples(ts, smp)
+    for t in np.linspace(0.0, ts[-1], 37):
+        assert np.abs(rp.sample(t)[0] - src.sample(t)[0]).max() < 0.01, t
+    assert np.abs(rp.V[:, 2]).max() < lim['w_max'] * 1.1, np.abs(rp.V[:, 2]).max()
+    for bad in ([0.0, 0.0], [0.1]):
+        try:
+            from_samples(bad, np.zeros((len(bad), 3)))
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    print('from_samples replays a 50 Hz wrapped-yaw plan within 1 cm')
     print('selftest ok')
 
 
