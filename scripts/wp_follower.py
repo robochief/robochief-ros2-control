@@ -56,6 +56,8 @@ and answered on status_topic (std_msgs/String, JSON keyed by t_start_ns):
                          (every event also carries the robot's pose [x, y, yaw])
   exec_begin             switched to it; late_ms = how far past t_start that tick was
   done / aborted         goal reached / stopped (tracking error, deadman, STOP)
+robot_bridge --in-process skips the topic: it calls submit() with the decoded
+samples and gets the same status through status_hook (no ROS message hop).
 Until t_start the robot keeps driving its current plan, so a replan takes over
 seamlessly; a later plan replaces a pending one. The reference is evaluated at
 the true time since t_start, so the up-to-one-tick switch delay costs no accuracy.
@@ -230,6 +232,10 @@ class WaypointFollowerNode(Node):
         # t_start of the dispatched plan being driven (None = a panel/RViz plan).
         self._pending = None
         self._dispatched = None
+        # In-process intake (submit) and status out (status_hook(json str)),
+        # for robot_bridge --in-process; the topics work either way.
+        self._inbox = deque()
+        self.status_hook = None
 
         # ── ROS interfaces ───────────────────────────────────────────────
         if p('use_vicon').value:
@@ -252,6 +258,7 @@ class WaypointFollowerNode(Node):
         self._sub_traj = self.create_subscription(
             MultiDOFJointTrajectory, p('trajectory_topic').value, self._traj_cb, 10)
         self._pub_status = self.create_publisher(String, p('status_topic').value, 10)
+        self._inbox_gc = self.create_guard_condition(self._drain_inbox)
         # Latched: a late RViz or plan_laser.py still gets the current plan.
         self._pub_viz = self.create_publisher(
             MarkerArray, '/plan', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -404,6 +411,8 @@ class WaypointFollowerNode(Node):
                                'now_ns': self.get_clock().now().nanoseconds,
                                'pose': None if pose is None else [round(v, 4) for v in pose], **kw})
         self._pub_status.publish(msg)
+        if self.status_hook is not None:
+            self.status_hook(msg.data)
 
     def _end_dispatch(self, ok: bool, why: str) -> None:
         # Reaching the goal keeps a plan already sent for afterwards; an abort
@@ -414,33 +423,28 @@ class WaypointFollowerNode(Node):
             self._status('done' if ok else 'aborted', self._dispatched, reason=why)
             self._dispatched = None
 
+    def submit(self, frame: str, t_start_ns: int, ts, P, V=None, A=None) -> None:
+        """In-process intake, callable from any thread (robot_bridge --in-process).
+
+        Same checks and answers as trajectory_topic, without the ROS message: on a
+        Jetson, building, serialising and unpacking a 500-point
+        MultiDOFJointTrajectory in Python cost ~90 ms of a 10 s plan's ~150 ms
+        round trip (rc00, 2026-12-03). The plan is handed to the executor thread
+        through a guard condition, so it is checked where the control loop runs."""
+        t_start = Time(nanoseconds=int(t_start_ns), clock_type=self.get_clock().clock_type)
+        self._inbox.append((frame, t_start, ts, P, V, A))
+        self._inbox_gc.trigger()
+
+    def _drain_inbox(self) -> None:
+        while self._inbox:
+            self._accept(*self._inbox.popleft())
+
     def _traj_cb(self, msg: MultiDOFJointTrajectory) -> None:
         t_start = Time.from_msg(msg.header.stamp)
-        try:
-            traj = self._check_dispatch(msg, t_start)
-        except ValueError as exc:
-            self.get_logger().warn(f'dispatched trajectory rejected: {exc}')
-            self._status('traj_nack', t_start, reason=str(exc))
-            return
-        self._pending = (t_start, traj)
-        self._status('traj_ack', t_start, duration=traj.duration)
-
-    def _check_dispatch(self, msg: MultiDOFJointTrajectory, t_start: Time) -> path_trajectory.Trajectory:
-        """The dispatched plan as a Trajectory, or ValueError(why it is refused)."""
-        if msg.header.frame_id.lstrip('/') != self._plan_frame:
-            raise ValueError(f'frame "{msg.header.frame_id}", plans are in "{self._plan_frame}"')
-        if self._brake is not None:
-            raise ValueError('braking (controlled stop in progress)')
-        if self._running and self._dispatched is None:
-            raise ValueError('busy driving a panel/RViz plan')
-        lead = (t_start - self.get_clock().now()).nanoseconds * 1e-9
-        if lead < 0.0:
-            raise ValueError(f'start already passed by {-lead * 1e3:.0f} ms')
-        if lead > self._max_lead:
-            raise ValueError(f'start {lead:.1f} s ahead > {self._max_lead} s: clocks out of sync?')
         pts = msg.points
         if any(not pt.transforms for pt in pts):
-            raise ValueError('a point without transforms[0]')
+            self._refuse(t_start, 'a point without transforms[0]')
+            return
         ts = [pt.time_from_start.sec + pt.time_from_start.nanosec * 1e-9 for pt in pts]
         P = [(pt.transforms[0].translation.x, pt.transforms[0].translation.y,
               _yaw(pt.transforms[0].rotation)) for pt in pts]
@@ -450,6 +454,34 @@ class WaypointFollowerNode(Node):
         if all(pt.accelerations for pt in pts):
             A = [(pt.accelerations[0].linear.x, pt.accelerations[0].linear.y,
                   pt.accelerations[0].angular.z) for pt in pts]
+        self._accept(msg.header.frame_id, t_start, ts, P, V, A)
+
+    def _refuse(self, t_start: Time, why: str) -> None:
+        self.get_logger().warn(f'dispatched trajectory rejected: {why}')
+        self._status('traj_nack', t_start, reason=why)
+
+    def _accept(self, frame, t_start, ts, P, V, A) -> None:
+        try:
+            traj = self._check_dispatch(frame, t_start, ts, P, V, A)
+        except ValueError as exc:
+            self._refuse(t_start, str(exc))
+            return
+        self._pending = (t_start, traj)
+        self._status('traj_ack', t_start, duration=traj.duration)
+
+    def _check_dispatch(self, frame, t_start: Time, ts, P, V, A) -> path_trajectory.Trajectory:
+        """The dispatched plan as a Trajectory, or ValueError(why it is refused)."""
+        if frame.lstrip('/') != self._plan_frame:
+            raise ValueError(f'frame "{frame}", plans are in "{self._plan_frame}"')
+        if self._brake is not None:
+            raise ValueError('braking (controlled stop in progress)')
+        if self._running and self._dispatched is None:
+            raise ValueError('busy driving a panel/RViz plan')
+        lead = (t_start - self.get_clock().now()).nanoseconds * 1e-9
+        if lead < 0.0:
+            raise ValueError(f'start already passed by {-lead * 1e3:.0f} ms')
+        if lead > self._max_lead:
+            raise ValueError(f'start {lead:.1f} s ahead > {self._max_lead} s: clocks out of sync?')
         traj = path_trajectory.from_samples(ts, P, V, A)   # ValueError on bad samples
 
         lim, k, pk = self._limits, self._limit_tol, traj.peaks()
