@@ -7,6 +7,7 @@
 #include "controller_interface/helpers.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "robochief_ros2_control/drive_heartbeat.hpp"
 #include "tf2/LinearMath/Quaternion.h"
 
 namespace robochief_ros2_control {
@@ -296,6 +297,9 @@ controller_interface::CallbackReturn OmniDriveController::on_deactivate(
 
 controller_interface::return_type OmniDriveController::update(
   const rclcpp::Time& time, const rclcpp::Duration& period) {
+  drive_heartbeat.store(std::chrono::duration<double>(
+    std::chrono::steady_clock::now().time_since_epoch()).count());
+
   // 1. Get command velocity
   const TwistCmd* cmd = rt_cmd_vel_.readFromRT();
   Twist2D body_cmd{};

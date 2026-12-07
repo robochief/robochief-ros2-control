@@ -88,3 +88,9 @@ TEST(Crtp, LogDataSixFloats) {
   EXPECT_FALSE(parse_log_data(r.data(), r.size(), 2, 6, out, t));      // other block
   EXPECT_FALSE(parse_log_data(r.data(), r.size() - 1, 1, 6, out, t));  // truncated
 }
+
+TEST(Crtp, SetParamByNameLayout) {
+  // paramSetByName in param_logic.c: [0]["group\0"]["name\0"][type][value]
+  const std::vector<uint8_t> want{0x2F, 0, 'l', 'e', 'd', 0, 'o', 'n', 0, 0x08, 100};
+  EXPECT_EQ(make_set_param_u8("led", "on", 100), want);
+}

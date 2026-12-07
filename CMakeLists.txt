@@ -34,6 +34,7 @@ add_library(robochief_ros2_control SHARED
   src/vesc_system_hardware.cpp
   src/omni_kinematics.cpp
   src/odometry.cpp
+  src/drive_heartbeat.cpp
 )
 target_include_directories(robochief_ros2_control PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -55,7 +56,8 @@ target_include_directories(crazyflie_imu_hardware PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_include_directories(crazyflie_imu_hardware SYSTEM PRIVATE ${LIBUSB_INCLUDE_DIRS})
-target_link_libraries(crazyflie_imu_hardware ${LIBUSB_LIBRARIES})
+# robochief_ros2_control for drive_heartbeat, shared with omni_drive_controller.
+target_link_libraries(crazyflie_imu_hardware robochief_ros2_control ${LIBUSB_LIBRARIES})
 ament_target_dependencies(crazyflie_imu_hardware
   hardware_interface pluginlib rclcpp rclcpp_lifecycle
 )

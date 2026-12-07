@@ -11,6 +11,11 @@
 /// Crazyflie. Every packet is one USB bulk transfer: [header][payload...].
 namespace robochief_ros2_control::crtp {
 
+constexpr uint8_t kPortParam = 2;
+constexpr uint8_t kChanParamMisc = 3;
+constexpr uint8_t kMiscSetByName = 0;
+constexpr uint8_t kParamUint8 = 0x08;
+
 constexpr uint8_t kPortLog = 5;
 constexpr uint8_t kChanToc = 0;
 constexpr uint8_t kChanControl = 1;
@@ -73,6 +78,20 @@ inline std::vector<uint8_t> make_create_block_v2(uint8_t block,
 inline std::vector<uint8_t> make_start_block_v2(uint8_t block, uint16_t period_ms) {
   return {header(kPortLog, kChanControl), kCtrlStartBlockV2, block,
           static_cast<uint8_t>(period_ms & 0xFF), static_cast<uint8_t>(period_ms >> 8)};
+}
+
+/// Write a uint8 parameter by name, no TOC needed: [0]["group\0"]["name\0"][type][value].
+/// Firmware without the parameter only answers ENOENT.
+inline std::vector<uint8_t> make_set_param_u8(const std::string& group, const std::string& name,
+                                              uint8_t value) {
+  std::vector<uint8_t> p{header(kPortParam, kChanParamMisc), kMiscSetByName};
+  p.insert(p.end(), group.begin(), group.end());
+  p.push_back(0);
+  p.insert(p.end(), name.begin(), name.end());
+  p.push_back(0);
+  p.push_back(kParamUint8);
+  p.push_back(value);
+  return p;
 }
 
 // ---- parsers: take the complete wire packet ------------------------------

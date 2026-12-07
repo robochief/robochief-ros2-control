@@ -11,6 +11,7 @@
 
 #include "pluginlib/class_list_macros.hpp"
 #include "robochief_ros2_control/crtp.hpp"
+#include "robochief_ros2_control/drive_heartbeat.hpp"
 
 namespace robochief_ros2_control {
 
@@ -27,6 +28,12 @@ constexpr unsigned char kEpOut = 0x01;
 constexpr unsigned char kEpIn = 0x81;
 // Vendor request that routes CRTP over USB instead of the radio (cflib's set_crtp_to_usb).
 constexpr uint8_t kReqCrtpToUsb = 0x01;
+
+// Status bar (robochief-bolt, make ROS=1): rcbolt.ros holds it green for that many
+// 10 ms ticks, so it is refreshed while the drive controller runs and lapses to red.
+constexpr double kLedPeriodS = 0.2;
+constexpr double kDriveTimeoutS = 0.5;
+constexpr uint8_t kLedHoldTicks = 100;
 
 constexpr uint8_t kBlockId = 1;
 constexpr double kG = 9.80665;
@@ -291,6 +298,7 @@ void CrazyflieImuHardware::rx_thread_fn() {
     float v[6];
     uint32_t device_ms = 0;
     auto last_data = Clock::now();
+    double last_led = 0.0;
     while (running_) {
       const int n = recv(h, buf, 100);
       const double stamp = now_monotonic();  // as close to receipt as this thread gets
@@ -308,6 +316,10 @@ void CrazyflieImuHardware::rx_thread_fn() {
       } else if (Clock::now() - last_data > std::chrono::seconds(1)) {
         RCLCPP_WARN(logger_, "no IMU data for 1 s; reconnecting");
         break;
+      }
+      if (stamp - last_led > kLedPeriodS && stamp - drive_heartbeat.load() < kDriveTimeoutS) {
+        last_led = stamp;
+        send(h, crtp::make_set_param_u8("rcbolt", "ros", kLedHoldTicks));  // best effort
       }
     }
     close_crazyflie(h);
