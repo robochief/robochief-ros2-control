@@ -86,16 +86,17 @@ def generate_launch_description():
     )
     declare_avoid = DeclareLaunchArgument(
         'avoid', default_value='false',
-        description='wp_follower: VFH obstacle avoidance on Vicon obstacles (nav.launch.py), needs use_vicon')
+        description='wp_follower: VFH obstacle avoidance on the /vicon_obstacles cloud (robochief_navigation), needs use_vicon')
     declare_max_vel = DeclareLaunchArgument('max_vel', default_value='8.0', description='wp_follower max_linear_vel [m/s]; use 0.5 for a first drive')
     declare_max_acc = DeclareLaunchArgument('max_acc', default_value='10.0', description='wp_follower max_linear_acc [m/s^2]')
-    declare_nav2 = DeclareLaunchArgument(
-        'nav2', default_value='false',
-        description='wp_follower headless, serving Nav2 compute_path_to_pose/follow_path (nav2_shim.py); '
-                    'goals then come from nav2_shim.launch.py\'s bt_navigator, not /goal_pose directly')
-    declare_route = DeclareLaunchArgument(
-        'route', default_value='false',
-        description='wp_follower: obstacle-aware routing (A* + spline) in plan(), needs use_vicon and nav.launch.py')
+    declare_nav_stack = DeclareLaunchArgument(
+        'nav_stack', default_value='false',
+        description='a navigation stack (robochief_navigation) sends the plans: wp_follower does not listen to /goal_pose')
+    declare_headless = DeclareLaunchArgument(
+        'headless', default_value='false', description='wp_follower without its Qt panel (use on the robot)')
+    declare_avoid_dispatched = DeclareLaunchArgument(
+        'avoid_dispatched', default_value='false',
+        description='avoid obstacles while driving dispatched plans too (a navigation stack: true; fleet plans: false)')
     declare_joy = DeclareLaunchArgument(
         'use_joy',
         default_value='true',
@@ -337,9 +338,9 @@ def generate_launch_description():
             'cmd_vel_topic':        cmd_vel_topic,
             'goal_pose_topic':      goal_pose_topic,
             'avoid':                LaunchConfiguration('avoid'),
-            'route':                LaunchConfiguration('route'),
-            'nav2':                 LaunchConfiguration('nav2'),
-            'headless':             LaunchConfiguration('nav2'),
+            'avoid_dispatched':     LaunchConfiguration('avoid_dispatched'),
+            'nav_stack':            LaunchConfiguration('nav_stack'),
+            'headless':             LaunchConfiguration('headless'),
         }],
     )
 
@@ -354,8 +355,9 @@ def generate_launch_description():
         declare_vicon,
         declare_vicon_pose,
         declare_avoid,
-        declare_route,
-        declare_nav2,
+        declare_nav_stack,
+        declare_headless,
+        declare_avoid_dispatched,
         declare_max_vel,
         declare_max_acc,
         declare_joy,

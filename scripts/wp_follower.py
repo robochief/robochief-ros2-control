@@ -24,6 +24,11 @@ override.
 Headless (-p headless:=true): no panel. Every RViz 2D Goal Pose is planned from
 the current pose and driven immediately; goals arriving mid-run are ignored.
 
+A navigation stack (robochief_navigation) plans elsewhere and sends the timed trajectory on
+/wp_follower/trajectory (below, "Dispatch"); -p nav_stack:=true stops this node listening to
+/goal_pose, /wp_follower/cancel (Empty) stops what is driving. With avoid_dispatched the VFH
+avoidance guards those plans too, the obstacles seen at their start counting as known.
+
 Planning: path_trajectory.plan() turns the waypoints into a timed (x, y, yaw)
 trajectory that drives through intermediate waypoints and arrives at the goal with
 vx, vy and wz all zero, within the velocity/acceleration/wheel-speed limits below.
@@ -95,10 +100,9 @@ from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, Joy, PointCloud2
-from std_msgs.msg import ColorRGBA, String
+from std_msgs.msg import ColorRGBA, Empty, String
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 from visualization_msgs.msg import Marker, MarkerArray
-import grid_planner
 import path_trajectory
 import vfh_avoid
 
@@ -132,7 +136,8 @@ class WaypointFollowerNode(Node):
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
         self.declare_parameter('headless',             False)
-        self.declare_parameter('nav2',                 False)   # serve Nav2 compute_path_to_pose / follow_path (nav2_shim.py)
+        # True: do not listen to /goal_pose (a navigation stack owns it and sends plans over trajectory_topic)
+        self.declare_parameter('nav_stack',            False)
         self.declare_parameter('joy_topic',          '/joy')
         self.declare_parameter('abort_buttons',       [6, 7])
         self.declare_parameter('loop_laps',             20)
@@ -185,6 +190,7 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('goal_pose_topic', '/goal_pose')
         self.declare_parameter('trajectory_topic', '/wp_follower/trajectory')
         self.declare_parameter('status_topic',     '/wp_follower/status')
+        self.declare_parameter('cancel_topic',     '/wp_follower/cancel')   # std_msgs/Empty: controlled stop, drops a pending plan
         # A dispatched plan starting further ahead than this means the clocks
         # disagree, not a planner that thinks that far ahead.
         self.declare_parameter('dispatch_max_lead',      5.0)
@@ -214,15 +220,6 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('avoid_margin',          0.12)
         self.declare_parameter('avoid_a_brake',         3.0)    # below the ~4 m/s^2 the robot really brakes at
         self.declare_parameter('avoid_latency',         0.2)
-        # Obstacle-aware routing in plan(): A* on a route_cell lattice between consecutive
-        # waypoints (they stay mandatory), then the spline, checked against the same
-        # obstacles (grid_planner.py). route_inflate must exceed the avoider's
-        # robot_radius + margin (0.37) so a planned path does not make it flinch.
-        # Refuses to plan (no guess) without a fresh obstacle feed or a route.
-        self.declare_parameter('route',                False)
-        self.declare_parameter('route_cell',            1.0)
-        self.declare_parameter('route_inflate',         0.42)
-        self.declare_parameter('route_wall',            0.3)    # centres stay this far inside the arena
 
         p = self.get_parameter
         self._dt      = 1.0 / p('control_rate').value
@@ -252,9 +249,6 @@ class WaypointFollowerNode(Node):
         )
         self._avoid = p('avoid').value
         self._avoid_dispatched = p('avoid_dispatched').value
-        self._route = p('route').value
-        self._route_kw = dict(cell=p('route_cell').value, inflate=p('route_inflate').value,
-                              wall=p('route_wall').value)
         self._avoid_stale = p('avoid_stale').value
         self._avoid_max_err = p('avoid_max_error').value
         self._av = vfh_avoid.Avoider(
@@ -303,7 +297,7 @@ class WaypointFollowerNode(Node):
             pose_topic = p('odom_topic').value
             self._sub_pose = self.create_subscription(
                 Odometry, pose_topic, self._pose_cb, 10)
-        if not p('nav2').value:     # with nav2 the BT navigator owns /goal_pose
+        if not p('nav_stack').value:     # else a navigation stack owns /goal_pose
             self._sub_goal = self.create_subscription(
                 PoseStamped, p('goal_pose_topic').value, self._goal_cb, 10)
         self._abort_buttons = list(p('abort_buttons').value)
@@ -313,7 +307,8 @@ class WaypointFollowerNode(Node):
         self._sub_traj = self.create_subscription(
             MultiDOFJointTrajectory, p('trajectory_topic').value, self._traj_cb, 10)
         self._pub_status = self.create_publisher(String, p('status_topic').value, 10)
-        if self._avoid or self._route:
+        self.create_subscription(Empty, p('cancel_topic').value, lambda _: self.cancel(), 10)
+        if self._avoid:
             self.create_subscription(PointCloud2, p('avoid_topic').value, self._obs_cb, 1)
         self._inbox_gc = self.create_guard_condition(self._drain_inbox)
         # Latched: a late RViz or plan_laser.py still gets the current plan.
@@ -360,7 +355,7 @@ class WaypointFollowerNode(Node):
                                    throttle_duration_sec=5.0)
             return
         a = np.frombuffer(msg.data, np.float32).reshape(-1, msg.point_step // 4).astype(float)
-        # z = 0: outline (VFH), z = 1: interior fill (only the route planner needs it)
+        # z = 0: outline (VFH), z = 1: interior fill (kept for the planner that shares this cloud)
         self._obs = (a[a[:, 2] < 0.5, :2], self.get_clock().now().nanoseconds * 1e-9, a)
 
     def _avoiding_on(self) -> bool:
@@ -452,16 +447,9 @@ class WaypointFollowerNode(Node):
         """Plan the timed trajectory (first waypoint = current pose). Thread-safe write.
         show_len: draw only the first show_len metres of the path in /plan."""
         try:
-            if self._route:
-                obs = self._obs
-                if obs is None or self.get_clock().now().nanoseconds * 1e-9 - obs[1] > self._avoid_stale:
-                    raise ValueError('no fresh obstacle feed, not planning blind')
-                traj = grid_planner.plan_through(waypoints, obs[2], self._arena, self._limits, **self._route_kw)
-                self._av.set_known(obs[0])      # what this plan routes around: the avoider's business is the rest
-            else:
-                traj = path_trajectory.plan(waypoints, **self._limits)
-                self._av.set_known(None)
-        except (ValueError, np.linalg.LinAlgError) as exc:     # grid_planner.NoPath is a ValueError
+            traj = path_trajectory.plan(waypoints, **self._limits)
+            self._av.set_known(None)
+        except (ValueError, np.linalg.LinAlgError) as exc:
             self.get_logger().warn(f'planning failed: {exc}')
             return False
         _, P, V, _ = traj.grid(0.02)
@@ -485,6 +473,16 @@ class WaypointFollowerNode(Node):
         self._av.reset()
         self._t0 = self.get_clock().now()
         self._running = True
+
+    def cancel(self) -> None:
+        """Stop whatever is being driven or waiting to start (a navigation stack's cancel)."""
+        self.get_logger().info('cancel requested')
+        if self._pending is not None:
+            t = self._pending[0]
+            self._pending = None
+            self._status('aborted', t, reason='cancelled before start')
+        if self._running:
+            self.stop()
 
     def stop(self) -> None:
         self._running = False
@@ -621,6 +619,11 @@ class WaypointFollowerNode(Node):
             self._path_v = np.hypot(V[:, 0], V[:, 1])
         self._brake = None
         self._av.reset()
+        # A navigation stack routes around the obstacles it saw when it planned (about now): those are
+        # "known" to the avoider, only what appears later gets the full margin.
+        obs = self._obs
+        self._av.set_known(obs[0] if obs is not None and self._avoid_dispatched
+                           and self.get_clock().now().nanoseconds * 1e-9 - obs[1] <= self._avoid_stale else None)
         self._t0 = t_start
         self._dispatched = t_start
         self._running = True
@@ -1125,10 +1128,7 @@ def main() -> None:
     rclpy.init()
     cb = {'goal': lambda x, y, yaw: None, 'done': lambda ok, why: None}
     node = WaypointFollowerNode(lambda *a: cb['goal'](*a), lambda *a: cb['done'](*a))
-    if node.get_parameter('nav2').value:
-        import nav2_shim
-        node._nav2 = nav2_shim.Nav2Shim(node)
-    ex = MultiThreadedExecutor(num_threads=4)       # the nav2 execute callbacks block
+    ex = MultiThreadedExecutor(num_threads=4)
     ex.add_node(node)
 
     if node.get_parameter('headless').value:
