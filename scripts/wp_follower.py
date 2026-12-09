@@ -88,16 +88,19 @@ from PyQt5.QtWidgets import (
 )
 
 import rclpy
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Twist, Vector3Stamped
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import Imu, Joy
+from sensor_msgs.msg import Imu, Joy, PointCloud2
 from std_msgs.msg import ColorRGBA, String
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 from visualization_msgs.msg import Marker, MarkerArray
+import grid_planner
 import path_trajectory
+import vfh_avoid
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -129,6 +132,7 @@ class WaypointFollowerNode(Node):
         # ── Parameters ──────────────────────────────────────────────────
         self.declare_parameter('control_rate',          50.0)
         self.declare_parameter('headless',             False)
+        self.declare_parameter('nav2',                 False)   # serve Nav2 compute_path_to_pose / follow_path (nav2_shim.py)
         self.declare_parameter('joy_topic',          '/joy')
         self.declare_parameter('abort_buttons',       [6, 7])
         self.declare_parameter('loop_laps',             20)
@@ -194,6 +198,31 @@ class WaypointFollowerNode(Node):
         self.declare_parameter('arena_x_max',  10.0)
         self.declare_parameter('arena_y_min',  -5.0)
         self.declare_parameter('arena_y_max',   5.0)
+        # VFH obstacle avoidance on top of the plan (vfh_avoid.Avoider), obstacles from
+        # vicon_obstacles.py. No replanning: the follower slows/deflects around them,
+        # holds its reference clock back meanwhile (so the tracking abort does not fire),
+        # and stops with 'blocked' after avoid_block_timeout. Needs use_vicon (plan_frame
+        # = the obstacles' frame). Dispatched (fleet) plans are timed against each other
+        # and stay untouched unless avoid_dispatched.
+        self.declare_parameter('avoid',                False)
+        self.declare_parameter('avoid_dispatched',     False)
+        self.declare_parameter('avoid_topic',          '/vicon_obstacles')
+        self.declare_parameter('avoid_stale',           0.5)    # no obstacle message for this long -> stop
+        self.declare_parameter('avoid_max_error',       2.0)    # corridor around the reference while avoiding
+        self.declare_parameter('avoid_block_timeout',  10.0)
+        self.declare_parameter('avoid_robot_radius',    0.25)
+        self.declare_parameter('avoid_margin',          0.12)
+        self.declare_parameter('avoid_a_brake',         3.0)    # below the ~4 m/s^2 the robot really brakes at
+        self.declare_parameter('avoid_latency',         0.2)
+        # Obstacle-aware routing in plan(): A* on a route_cell lattice between consecutive
+        # waypoints (they stay mandatory), then the spline, checked against the same
+        # obstacles (grid_planner.py). route_inflate must exceed the avoider's
+        # robot_radius + margin (0.37) so a planned path does not make it flinch.
+        # Refuses to plan (no guess) without a fresh obstacle feed or a route.
+        self.declare_parameter('route',                False)
+        self.declare_parameter('route_cell',            1.0)
+        self.declare_parameter('route_inflate',         0.42)
+        self.declare_parameter('route_wall',            0.3)    # centres stay this far inside the arena
 
         p = self.get_parameter
         self._dt      = 1.0 / p('control_rate').value
@@ -221,6 +250,18 @@ class WaypointFollowerNode(Node):
             p('arena_x_min').value, p('arena_x_max').value,
             p('arena_y_min').value, p('arena_y_max').value,
         )
+        self._avoid = p('avoid').value
+        self._avoid_dispatched = p('avoid_dispatched').value
+        self._route = p('route').value
+        self._route_kw = dict(cell=p('route_cell').value, inflate=p('route_inflate').value,
+                              wall=p('route_wall').value)
+        self._avoid_stale = p('avoid_stale').value
+        self._avoid_max_err = p('avoid_max_error').value
+        self._av = vfh_avoid.Avoider(
+            robot_radius=p('avoid_robot_radius').value, margin=p('avoid_margin').value,
+            a_brake=p('avoid_a_brake').value, latency=p('avoid_latency').value,
+            block_timeout=p('avoid_block_timeout').value)
+        self._obs = None     # latest obstacles: (outline (N, 2) in plan_frame, receive time s, outline + fill (N, 3))
 
         # ── Shared pose state (written by ROS thread) ────────────────────
         self._pose_lock = threading.Lock()
@@ -262,8 +303,9 @@ class WaypointFollowerNode(Node):
             pose_topic = p('odom_topic').value
             self._sub_pose = self.create_subscription(
                 Odometry, pose_topic, self._pose_cb, 10)
-        self._sub_goal = self.create_subscription(
-            PoseStamped, p('goal_pose_topic').value, self._goal_cb, 10)
+        if not p('nav2').value:     # with nav2 the BT navigator owns /goal_pose
+            self._sub_goal = self.create_subscription(
+                PoseStamped, p('goal_pose_topic').value, self._goal_cb, 10)
         self._abort_buttons = list(p('abort_buttons').value)
         self._sub_joy = self.create_subscription(Joy, p('joy_topic').value, self._joy_cb, 10)
         self._pub_cmd = self.create_publisher(Twist, p('cmd_vel_topic').value, 10)
@@ -271,6 +313,8 @@ class WaypointFollowerNode(Node):
         self._sub_traj = self.create_subscription(
             MultiDOFJointTrajectory, p('trajectory_topic').value, self._traj_cb, 10)
         self._pub_status = self.create_publisher(String, p('status_topic').value, 10)
+        if self._avoid or self._route:
+            self.create_subscription(PointCloud2, p('avoid_topic').value, self._obs_cb, 1)
         self._inbox_gc = self.create_guard_condition(self._drain_inbox)
         # Latched: a late RViz or plan_laser.py still gets the current plan.
         self._pub_viz = self.create_publisher(
@@ -307,6 +351,20 @@ class WaypointFollowerNode(Node):
             self._pose_stamp = stamp
             self._pose_ready = True
             self._hist.append((self._pose_stamp.nanoseconds * 1e-9, self._x, self._y))
+
+    def _obs_cb(self, msg) -> None:
+        """vicon_obstacles.py: outline points (x, y, z float32) in the plan frame."""
+        if msg.header.frame_id != self._plan_frame:
+            self.get_logger().warn(f'obstacles in "{msg.header.frame_id}", plans are in '
+                                   f'"{self._plan_frame}": ignored (avoidance will stop the robot)',
+                                   throttle_duration_sec=5.0)
+            return
+        a = np.frombuffer(msg.data, np.float32).reshape(-1, msg.point_step // 4).astype(float)
+        # z = 0: outline (VFH), z = 1: interior fill (only the route planner needs it)
+        self._obs = (a[a[:, 2] < 0.5, :2], self.get_clock().now().nanoseconds * 1e-9, a)
+
+    def _avoiding_on(self) -> bool:
+        return self._avoid and (self._dispatched is None or self._avoid_dispatched)
 
     def _jump_guard(self, x, y, yaw, stamp) -> bool:
         """True = drop this pose: it is further from the last accepted one than
@@ -394,8 +452,16 @@ class WaypointFollowerNode(Node):
         """Plan the timed trajectory (first waypoint = current pose). Thread-safe write.
         show_len: draw only the first show_len metres of the path in /plan."""
         try:
-            traj = path_trajectory.plan(waypoints, **self._limits)
-        except (ValueError, np.linalg.LinAlgError) as exc:
+            if self._route:
+                obs = self._obs
+                if obs is None or self.get_clock().now().nanoseconds * 1e-9 - obs[1] > self._avoid_stale:
+                    raise ValueError('no fresh obstacle feed, not planning blind')
+                traj = grid_planner.plan_through(waypoints, obs[2], self._arena, self._limits, **self._route_kw)
+                self._av.set_known(obs[0])      # what this plan routes around: the avoider's business is the rest
+            else:
+                traj = path_trajectory.plan(waypoints, **self._limits)
+                self._av.set_known(None)
+        except (ValueError, np.linalg.LinAlgError) as exc:     # grid_planner.NoPath is a ValueError
             self.get_logger().warn(f'planning failed: {exc}')
             return False
         _, P, V, _ = traj.grid(0.02)
@@ -416,6 +482,7 @@ class WaypointFollowerNode(Node):
 
     def start(self) -> None:
         self._brake = None
+        self._av.reset()
         self._t0 = self.get_clock().now()
         self._running = True
 
@@ -553,6 +620,7 @@ class WaypointFollowerNode(Node):
             self._path_x, self._path_y = P[:, 0], P[:, 1]
             self._path_v = np.hypot(V[:, 0], V[:, 1])
         self._brake = None
+        self._av.reset()
         self._t0 = t_start
         self._dispatched = t_start
         self._running = True
@@ -630,7 +698,8 @@ class WaypointFollowerNode(Node):
         with self._pose_lock:
             x, y, yaw, stamp = self._x, self._y, self._yaw, self._pose_stamp
 
-        t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9
+        # The reference clock runs behind the wall clock by the time avoidance held it (0 normally).
+        t = (self.get_clock().now() - self._t0).nanoseconds * 1e-9 - self._av.lag
         _, vel, acc = traj.sample(t)
         if t >= traj.duration:
             # Past the end the reference is at rest: no feedforward. sample()
@@ -642,15 +711,16 @@ class WaypointFollowerNode(Node):
         # Vicon arrives ~80 ms late (p95 ~400 ms): compare the pose with where the
         # plan was at the pose's stamp, not now, or the delay reads as v*delay of
         # tracking error. rc99's clock is chrony-synced to Vicon.
-        t_pose = min((stamp - self._t0).nanoseconds * 1e-9, t)
+        t_pose = min((stamp - self._t0).nanoseconds * 1e-9 - self._av.lag, t)
         ref, vel_pose, _ = traj.sample(t_pose)
         ex, ey = ref[0] - x, ref[1] - y
         eyaw = _wrap_angle(ref[2] - yaw)
         err = math.hypot(ex, ey)
         self._publish_error(stamp, ex, ey, eyaw, vel_pose, ref[2])
 
-        if err > self._max_err:
-            self._finish(False, f'tracking error {err:.2f} m > {self._max_err} m at '
+        max_err = self._avoid_max_err if self._av.avoiding else self._max_err
+        if err > max_err:
+            self._finish(False, f'tracking error {err:.2f} m > {max_err} m at '
                                 f't={t:.2f} s (pose age {(t - t_pose) * 1e3:.0f} ms): stopped', brake=True)
             return
         if t >= traj.duration:
@@ -672,6 +742,22 @@ class WaypointFollowerNode(Node):
         twist.linear.x  =  ct * vx_w + st * vy_w
         twist.linear.y  = -st * vx_w + ct * vy_w
         twist.angular.z = vel[2] + self._kp_hdg * eyaw
+        if self._avoiding_on():
+            obs = self._obs
+            fresh = obs is not None and self.get_clock().now().nanoseconds * 1e-9 - obs[1] < self._avoid_stale
+            twist.linear.x, twist.linear.y = self._av.step(
+                obs[0] if fresh else None, (x, y, yaw_now), (twist.linear.x, twist.linear.y), self._dt)
+            if not fresh:
+                self.get_logger().warn('no obstacle feed: translation stopped', throttle_duration_sec=2.0)
+            elif self._av.avoiding:
+                self.get_logger().info(f'avoiding: reference held back {self._av.lag:.1f} s, '
+                                       f'{err:.2f} m off it', throttle_duration_sec=1.0)
+            if self._av.stuck:
+                self._finish(False, f'blocked for {self._av.block_timeout} s (obstacle in the way, or no obstacle feed): stopped',
+                             brake=True)
+                return
+            vx_w = ct * twist.linear.x - st * twist.linear.y
+            vy_w = st * twist.linear.x + ct * twist.linear.y
         self._last_vw = (vx_w, vy_w)
         self._pub_cmd.publish(twist)
 
@@ -1039,6 +1125,11 @@ def main() -> None:
     rclpy.init()
     cb = {'goal': lambda x, y, yaw: None, 'done': lambda ok, why: None}
     node = WaypointFollowerNode(lambda *a: cb['goal'](*a), lambda *a: cb['done'](*a))
+    if node.get_parameter('nav2').value:
+        import nav2_shim
+        node._nav2 = nav2_shim.Nav2Shim(node)
+    ex = MultiThreadedExecutor(num_threads=4)       # the nav2 execute callbacks block
+    ex.add_node(node)
 
     if node.get_parameter('headless').value:
         # Every RViz goal: plan from the current pose and drive it now.
@@ -1056,7 +1147,7 @@ def main() -> None:
         cb['goal'] = on_goal
         node.get_logger().info('headless: send a 2D Goal Pose in RViz to drive there')
         try:
-            rclpy.spin(node)
+            ex.spin()
         except KeyboardInterrupt:
             pass
         except Exception:
@@ -1071,7 +1162,7 @@ def main() -> None:
         app = QApplication(sys.argv)
         panel = WaypointPanel(node)
         cb['goal'], cb['done'] = panel.emit_goal, panel.emit_done
-        threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+        threading.Thread(target=ex.spin, daemon=True).start()
         panel.show()
         app.exec()
 

@@ -21,6 +21,9 @@ def generate_launch_description():
     pkg = get_package_share_directory('robochief_ros2_control')
 
     robot_name = os.environ.get('ROBOCHIEF_NAME', 'robochief')
+    # The Vicon object of this robot is named after $ROBOT (rc08 -> /rc08/vicon_pose);
+    # rc99 stays the fallback where it is unset.
+    vicon_name = os.environ.get('ROBOT') or 'rc99'
 
     use_mock_hardware = LaunchConfiguration('use_mock_hardware')
     use_crazyflie_imu = LaunchConfiguration('use_crazyflie_imu')
@@ -77,10 +80,22 @@ def generate_launch_description():
     )
     declare_vicon_pose = DeclareLaunchArgument(
         'vicon_pose_topic',
-        default_value='/rc99/vicon_pose',
+        default_value=f'/{vicon_name}/vicon_pose',
         description='PoseWithCovarianceStamped from vicon_subscriber (mqtt.launch.py), '
-                    'used by wp_follower when use_vicon:=true',
+                    'used by wp_follower when use_vicon:=true. Default: /$ROBOT/vicon_pose',
     )
+    declare_avoid = DeclareLaunchArgument(
+        'avoid', default_value='false',
+        description='wp_follower: VFH obstacle avoidance on Vicon obstacles (nav.launch.py), needs use_vicon')
+    declare_max_vel = DeclareLaunchArgument('max_vel', default_value='8.0', description='wp_follower max_linear_vel [m/s]; use 0.5 for a first drive')
+    declare_max_acc = DeclareLaunchArgument('max_acc', default_value='10.0', description='wp_follower max_linear_acc [m/s^2]')
+    declare_nav2 = DeclareLaunchArgument(
+        'nav2', default_value='false',
+        description='wp_follower headless, serving Nav2 compute_path_to_pose/follow_path (nav2_shim.py); '
+                    'goals then come from nav2_shim.launch.py\'s bt_navigator, not /goal_pose directly')
+    declare_route = DeclareLaunchArgument(
+        'route', default_value='false',
+        description='wp_follower: obstacle-aware routing (A* + spline) in plan(), needs use_vicon and nav.launch.py')
     declare_joy = DeclareLaunchArgument(
         'use_joy',
         default_value='true',
@@ -307,8 +322,8 @@ def generate_launch_description():
             'control_rate':           50.0,
             'kp_pos':                  1.5,
             'kp_heading':              2.0,
-            'max_linear_vel':          8.0,
-            'max_linear_acc':         10.0,
+            'max_linear_vel':  LaunchConfiguration('max_vel'),
+            'max_linear_acc': LaunchConfiguration('max_acc'),
             'max_angular_vel':         3.0,
             'max_angular_acc':         6.0,
             'max_wheel_speed':       150.0,
@@ -321,6 +336,10 @@ def generate_launch_description():
             'vicon_pose_topic':     LaunchConfiguration('vicon_pose_topic'),
             'cmd_vel_topic':        cmd_vel_topic,
             'goal_pose_topic':      goal_pose_topic,
+            'avoid':                LaunchConfiguration('avoid'),
+            'route':                LaunchConfiguration('route'),
+            'nav2':                 LaunchConfiguration('nav2'),
+            'headless':             LaunchConfiguration('nav2'),
         }],
     )
 
@@ -334,6 +353,11 @@ def generate_launch_description():
         declare_namespace,
         declare_vicon,
         declare_vicon_pose,
+        declare_avoid,
+        declare_route,
+        declare_nav2,
+        declare_max_vel,
+        declare_max_acc,
         declare_joy,
         robot_state_publisher_node,
         control_node,

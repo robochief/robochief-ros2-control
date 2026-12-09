@@ -1,0 +1,26 @@
+# vicon_subscriber for nav.launch.py: every Vicon object, any robot (poses only).
+# subscribe_all publishes /<vicon name>/vicon_pose for each, so this robot's own
+# /$ROBOT/vicon_pose (used by wp_follower / vicon_map_odom) comes from the same
+# node. Broker: nav.launch.py broker:= (mqtt_ip here is only the default).
+RosPublisher:
+  ros__parameters:
+    mqtt_client_name: "ROS2-sub-nav-"
+    mqtt_ip: "192.168.4.9"
+    mqtt_port: 1883
+    mqtt_topic: "Object/+/Position"
+    mqtt_lasswill_topic: "Vicon/LastWill"
+    qos: 1
+    vicon_ip: "192.168.2.221"      # sub_vicon only
+    vicon_port: 801
+    publish_tf: false
+    publish_odom: false
+    publish_pose: true
+    assume_planar: false
+    map_frame: "map"
+    odom_frame: "odom"
+    base_footprint_frame: "base_footprint"
+    namespace_seperator: "/"
+    pose_topic: "vicon_pose"
+    odom_topic: "odom_vicon"
+    topic_hz: 0.0
+    subscribe_all: true

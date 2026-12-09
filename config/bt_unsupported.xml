@@ -1,0 +1,7 @@
+<!-- NavigateThroughPoses is not served by the shims (no compute_path_through_poses): fail at once.
+     bt_navigator (Humble) always loads both navigators, so it needs some valid tree here. -->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <AlwaysFailure/>
+  </BehaviorTree>
+</root>

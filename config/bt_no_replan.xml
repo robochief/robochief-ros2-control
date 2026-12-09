@@ -1,0 +1,21 @@
+<!--
+  Plan ONCE, follow that trajectory, never replan while it runs (local avoidance is the
+  controller's job: wp_follower + VFH). Compute fails (no path) -> whole goal fails.
+  Follow fails (blocked, tracking error, lost obstacle feed) -> reverse 0.3 m with the
+  depth-aware BackUp (<= 0.5 m/s), then fail so the client decides what happens next.
+  Served by wp_follower (nav2:=true) and backup.py through nav2_shim.py.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="PlanThenFollow">
+      <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+      <Fallback name="FollowOrBackAway">
+        <FollowPath path="{path}" controller_id="FollowPath"/>
+        <Sequence name="BackAwayThenFail">
+          <BackUp backup_dist="0.30" backup_speed="0.30"/>
+          <AlwaysFailure/>
+        </Sequence>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+</root>

@@ -1,0 +1,26 @@
+# bt_navigator for the wp_follower/backup shims. No costmaps, planner/controller/behavior servers:
+# those actions are served by nav2_shim.py (wp_follower nav2:=true) and backup.py.
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odom
+    bt_loop_duration: 10          # ms -> 100 Hz tick
+    default_server_timeout: 1000     # ms to wait for a server to ACK a goal; the python shim servers need more than the C++ default of 20
+    # default_nav_to_pose_bt_xml / default_nav_through_poses_bt_xml: set by nav2_shim.launch.py
+    #   (bt_no_replan.xml / bt_unsupported.xml); a "" here would override them.
+
+# Stock Nav2 FollowWaypoints: one navigate_to_pose (= one bt_no_replan.xml run: plan once, follow) per waypoint,
+# in order, stopping at each. A waypoint that fails is skipped (reported in missed_waypoints); set
+# stop_on_failure: true to abort the whole list instead.
+waypoint_follower:
+  ros__parameters:
+    use_sim_time: false
+    loop_rate: 20
+    stop_on_failure: false
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: true
+      waypoint_pause_duration: 200      # ms

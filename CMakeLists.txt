@@ -139,6 +139,13 @@ install(PROGRAMS
   scripts/planner_controller.py
   scripts/wp_follower.py
   scripts/path_trajectory.py
+  scripts/vfh_avoid.py
+  scripts/grid_planner.py
+  scripts/vicon_obstacles.py
+  scripts/depth_guard.py
+  scripts/backup.py
+  scripts/nav2_shim.py
+  scripts/rgb_stream.py
   scripts/vicon_map_odom.py
   scripts/plan_laser.py
   scripts/crazyflie_imu_bridge.py
