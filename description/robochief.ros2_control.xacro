@@ -2,9 +2,16 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <xacro:macro name="robochief_ros2_control"
-               params="use_mock_hardware:=false use_crazyflie_imu:=false vesc_transport:=can">
+               params="use_mock_hardware:=false use_crazyflie_imu:=false vesc_transport:=can
+                       use_gazebo:=false">
     <ros2_control name="Robochief" type="system">
       <hardware>
+        <!-- Gazebo Classic: gzserver hosts the controller_manager (see
+             robochief_gazebo/urdf/robochief.gazebo.xacro). -->
+        <xacro:if value="${use_gazebo}">
+          <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+        </xacro:if>
+        <xacro:unless value="${use_gazebo}">
         <xacro:if value="${use_mock_hardware}">
           <plugin>mock_components/GenericSystem</plugin>
           <param name="calculate_dynamics">true</param>
@@ -39,6 +46,7 @@
           <param name="invert_w3">true</param>
           <param name="command_timeout_ms">200</param>
         </xacro:unless>
+        </xacro:unless>
       </hardware>
       <joint name="wheel_1_joint">
         <command_interface name="velocity"/>
@@ -67,6 +75,13 @@
         <state_interface name="telemetry_stamp_2"/>
         <state_interface name="telemetry_stamp_3"/>
         <state_interface name="write_us"/>
+        <!-- Per wheel: motor (torque) and input (battery-side) current, A. -->
+        <state_interface name="current_motor_1"/>
+        <state_interface name="current_motor_2"/>
+        <state_interface name="current_motor_3"/>
+        <state_interface name="current_in_1"/>
+        <state_interface name="current_in_2"/>
+        <state_interface name="current_in_3"/>
       </gpio>
     </ros2_control>
 
@@ -75,13 +90,6 @@
          Crazyflie over USB itself, in its own thread; see
          CrazyflieImuHardware's doc comment. log_period_ms 2 = 500 Hz (1 is the
          floor). rx_thread_priority is the reader's SCHED_FIFO priority. -->
-        <!-- Per wheel: motor (torque) and input (battery-side) current, A. -->
-        <state_interface name="current_motor_1"/>
-        <state_interface name="current_motor_2"/>
-        <state_interface name="current_motor_3"/>
-        <state_interface name="current_in_1"/>
-        <state_interface name="current_in_2"/>
-        <state_interface name="current_in_3"/>
     <xacro:if value="${use_crazyflie_imu}">
     <ros2_control name="CrazyflieImu" type="sensor">
       <hardware>
