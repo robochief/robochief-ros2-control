@@ -2,7 +2,7 @@ controller_manager:
   ros__parameters:
     # 200 Hz halves the command's worst-case wait for the next tick (10 ms ->
     # 5 ms), which is the only part of the ~22 ms command-to-sense round trip
-    # measured on 2026-09-25 that this rate controls; the rest is VESC ->
+    # measured that this rate controls; the rest is VESC ->
     # torque -> physical acceleration.
     #
     # Ceilings, in the order they bite:
@@ -71,18 +71,11 @@ omni_drive_controller:
     base_radius: 0.165
     wheel_angles_deg: [0.0, 120.0, 240.0]
     cmd_vel_timeout: 0.5
-    # Command acceleration limits (0 = off), live-settable. Linear: rc99's
-    # body acceleration (Crazyflie accel-x) plateaus at ~3.6-4.5 m/s^2 no
-    # matter how hard the wheels spin up; it tracks wheel-implied accel 1:1 to
-    # ~3 m/s^2, 0.90 at 3-4, 0.81 at 4-5, then collapses (teleop steps asked
-    # for up to ~39). 3.0 (just under slip onset) felt sluggish: the ramp was
-    # >0.5 m/s behind the stick 48% of the time in rosbag2_..._15_58_16. 5.0
-    # lets launches run at the traction limit instead of the ramp's, while
-    # still cutting the wheel-spinning steps. With the ELRS yaw gains the
-    # operator's best drive ran with the limit OFF (0.0), and that is the
-    # setting to keep (yaw-tune/03-operator-best). Angular: off -- the
-    # closed-loop bag can't separate the yaw traction limit from the PID's
-    # own correction; measure open-loop first. See yaw-tune/00-baseline.
+    # Command acceleration limits (0 = off), live-settable. Linear: measured body
+    # acceleration plateaus at ~3.6-4.5 m/s^2 however hard the wheels spin up; it
+    # tracks the wheels 1:1 to ~3 m/s^2. 5.0 launches at the traction limit while
+    # cutting wheel-spinning steps. Off by default: with closed-loop yaw the robot
+    # drove best without it. Angular: not tuned.
     max_linear_accel: 0.0
     max_angular_accel: 0.0
     use_stamped_vel: false
@@ -96,34 +89,23 @@ omni_drive_controller:
     # Closed-loop yaw via the Crazyflie's gyro-z (needs use_crazyflie_imu:=true
     # at launch -- the interface is claimed at configure time, see the header
     # comment in omni_drive_controller.hpp for why this can't be a live flag).
-    # Gains and gyro filter from the bare-metal firmware's ELRS variant
-    # (robochief-matlab-controller, elrs-estimator branch), which holds yaw
-    # rate at speed: PID Gier kp 5.5 / ki 10 / kd 0.02 (Hold_Latch defaults,
-    # parallel form, derivative on error), fed by a bias-corrected gyro
-    # low-passed at 3 Hz. Differences here: we add the setpoint as feedforward
-    # (+1 on setpoint steps, same disturbance rejection), run at 200 Hz not
-    # 500, and keep a deadband instead of estimating the gyro bias.
-    # mp1-passthrough's SAFETY INCIDENT (2026-09-15) came from integral
-    # windup off the gyro's steady-state bias with no deadband -- keep
-    # yaw_deadband comfortably above the at-rest gyro.z noise (~+-0.004 rad/s
-    # on rc99) while ki > 0. ki 15 and i_clamp 4.0 are the operator's best
-    # drive (set live on rc99, 2026-09-29), up from the ELRS ki 10 / our
-    # first i_clamp 2.0 (ELRS runs effectively unclamped). Before driving:
-    # activate with the robot off the ground and confirm /joint_states stays
-    # at rest.
+    # Parallel-form PID, derivative on error, with the setpoint added as
+    # feedforward, on a gyro low-passed at 3 Hz.
+    # SAFETY: with ki > 0 and no deadband, the gyro's steady-state bias winds the
+    # integral up and the robot starts turning by itself. Keep yaw_deadband
+    # comfortably above the at-rest gyro.z noise (~+-0.004 rad/s measured).
+    # Before driving: activate with the robot off the ground and confirm
+    # /joint_states stays at rest.
     closed_loop_yaw: true
     gyro_z_sign: 1.0
     yaw_filter_hz: 3.0
-    # 8.0 (2026-10-06): at 4 the integral sat pinned while the robot kept
-    # rotating after a hard turn at speed; doubling it cut the median heading
-    # added after a hands-off yaw release from ~15 deg to ~1.5-4.5 deg
-    # (rosbag2_2026_10_06-16_07_59 / -16_09_50, tag yaw-tune/05-iclamp-8).
+    # At 4.0 the integral saturated while the robot kept rotating after a hard turn
+    # at speed; 8.0 cut the heading added after a yaw release from ~15 deg to ~1.5-4.5 deg.
     i_clamp: 8.0
     yaw_deadband: 0.02
     # Inside the deadband, drain the integral with this time constant instead
     # of freezing it (0 = freeze). A frozen leftover from a rotation's
-    # overshoot made rc99 creep 5-9 deg after release at standstill
-    # (rosbag2_2026_09_29-17_24_21). Integrators are additionally cleared
+    # overshoot made the robot creep 5-9 deg after release at standstill. Integrators are additionally cleared
     # whenever the command is all zero (deadman released) -- not a parameter.
     i_leak_tau: 0.3
     # Oldest IMU sample (by imu/stamp) the yaw loop will act on. Older -- the

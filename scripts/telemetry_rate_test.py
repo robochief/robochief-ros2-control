@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """
 telemetry_rate_test.py — measure the real achievable GET_VALUES (rpm/eRPM +
 the rest of the telemetry bundle) rate over /dev/vesc0, definitively, instead

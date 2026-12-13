@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Depth-aware reverse ("backup") behavior, hard-limited to 0.5 m/s.
 
     ros2 topic pub --once /backup/goal std_msgs/Float32 "{data: 0.8}"    # reverse 0.8 m
@@ -13,7 +15,7 @@ it does not move. Status (JSON) on /backup/status: started | done | blocked | ab
 Also serves Nav2's `backup` action (nav2_msgs/BackUp: target.x metres, speed capped at 0.5),
 so a Nav2 behavior tree's <BackUp/> node drives it; "done" succeeds, anything else aborts.
 
-Do not run it while wp_follower is executing a trajectory (both publish cmd_vel).
+Do not run it while another node is driving the robot (both publish cmd_vel).
 """
 import json
 import math
@@ -21,7 +23,7 @@ import os
 import time
 
 for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
-    os.environ.setdefault(_v, '1')      # numpy BLAS threads would spin the N100's cores and starve the follower
+    os.environ.setdefault(_v, '1')      # numpy BLAS threads would spin the N100's cores and starve the control stack
 
 import numpy as np
 import rclpy

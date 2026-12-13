@@ -32,7 +32,7 @@
           <!-- Datasheet: 4 poles (= 2 pole pairs) and a 4.3:1 planetary
                gearbox. ERPM is sensed on the ungeared rear shaft, so the
                wheel turns at erpm / (pole_pairs * gear_ratio) = erpm / 8.6.
-               Verified on rc99 with a handheld tachometer (2026-09-22,
+               Verified on the test robot with a handheld tachometer (2026-09-22,
                scripts/test_pole_pairs.py): implied product 8.48 and 8.51 at
                120 and 240 RPM vs 8.6 from the datasheet, consistent across
                speeds. The earlier 7 x 1.0 came from the VESC's own pole

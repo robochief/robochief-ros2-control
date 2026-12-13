@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Broadcast map -> odom so that map -> base_link equals the Vicon pose.
 
 omni_drive_controller publishes odom -> base_link from the wheels; Vicon gives
@@ -34,7 +36,7 @@ def map_to_odom(vicon, odom):
 class ViconMapOdom(Node):
     def __init__(self):
         super().__init__('vicon_map_odom')
-        self.declare_parameter('vicon_pose_topic', '/rc99/vicon_pose')
+        self.declare_parameter('vicon_pose_topic', '/robochief/vicon_pose')
         self.declare_parameter('odom_topic', '/odom')
         self.declare_parameter('map_frame', 'map')
         self.declare_parameter('odom_frame', 'odom')

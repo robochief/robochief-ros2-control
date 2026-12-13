@@ -159,7 +159,6 @@ Visualization Manager:
       Name: Plan Markers
       Namespaces:
         planner: true
-        wp_follower: true
       Topic:
         Depth: 5
         Durability Policy: Volatile

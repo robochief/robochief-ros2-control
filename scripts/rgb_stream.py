@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """RGB for viewing: rotate the (upside-down mounted) D455 colour image upright, JPEG it, publish
 /rgb/compressed (sensor_msgs/CompressedImage, image_transport naming: RViz Image display, topic /rgb,
 transport 'compressed'). Encodes only while somebody subscribes, so it costs nothing otherwise."""

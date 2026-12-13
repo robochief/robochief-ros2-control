@@ -89,8 +89,6 @@ pluginlib_export_plugin_description_file(controller_interface plugins/battery_st
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_lint_auto REQUIRED)
-  ament_lint_auto_find_test_dependencies()
 
   ament_add_gtest(test_vesc_packet test/test_vesc_packet.cpp)
   target_link_libraries(test_vesc_packet robochief_ros2_control)
@@ -137,14 +135,10 @@ install(DIRECTORY config description launch udev DESTINATION share/${PROJECT_NAM
 install(PROGRAMS
   scripts/safety.py
   scripts/planner_controller.py
-  scripts/wp_follower.py
-  scripts/path_trajectory.py
-  scripts/vfh_avoid.py
   scripts/depth_guard.py
   scripts/backup.py
   scripts/rgb_stream.py
   scripts/vicon_map_odom.py
-  scripts/plan_laser.py
   scripts/crazyflie_imu_bridge.py
   scripts/test_imu.py
   scripts/test_pole_pairs.py

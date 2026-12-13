@@ -1,3 +1,5 @@
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -21,16 +23,14 @@ def generate_launch_description():
     pkg = get_package_share_directory('robochief_ros2_control')
 
     robot_name = os.environ.get('ROBOCHIEF_NAME', 'robochief')
-    # The Vicon object of this robot is named after $ROBOT (rc08 -> /rc08/vicon_pose);
-    # rc99 stays the fallback where it is unset.
-    vicon_name = os.environ.get('ROBOT') or 'rc99'
+    # The motion capture object of this robot is named after $ROBOT, else ROBOCHIEF_NAME.
+    vicon_name = os.environ.get('ROBOT') or robot_name
 
     use_mock_hardware = LaunchConfiguration('use_mock_hardware')
     use_crazyflie_imu = LaunchConfiguration('use_crazyflie_imu')
     vesc_transport    = LaunchConfiguration('vesc_transport')
     use_rviz          = LaunchConfiguration('use_rviz')
     use_planner       = LaunchConfiguration('use_planner')
-    use_wp_follower   = LaunchConfiguration('use_wp_follower')
     use_namespace     = LaunchConfiguration('use_namespace')
     use_vicon         = LaunchConfiguration('use_vicon')
     use_joy             = LaunchConfiguration('use_joy')
@@ -63,11 +63,6 @@ def generate_launch_description():
         default_value='false',
         description='Launch spline path planner + controller node',
     )
-    declare_wp_follower = DeclareLaunchArgument(
-        'use_wp_follower',
-        default_value='false',
-        description='Launch multi-waypoint follower with Qt panel',
-    )
     declare_namespace = DeclareLaunchArgument(
         'use_namespace',
         default_value='false',
@@ -81,22 +76,9 @@ def generate_launch_description():
     declare_vicon_pose = DeclareLaunchArgument(
         'vicon_pose_topic',
         default_value=f'/{vicon_name}/vicon_pose',
-        description='PoseWithCovarianceStamped from vicon_subscriber (mqtt.launch.py), '
-                    'used by wp_follower when use_vicon:=true. Default: /$ROBOT/vicon_pose',
+        description='PoseWithCovarianceStamped of the robot in the map frame, used when '
+                    'use_vicon:=true. Default: /$ROBOT/vicon_pose',
     )
-    declare_avoid = DeclareLaunchArgument(
-        'avoid', default_value='false',
-        description='wp_follower: VFH obstacle avoidance on the /vicon_obstacles cloud (robochief_navigation), needs use_vicon')
-    declare_max_vel = DeclareLaunchArgument('max_vel', default_value='8.0', description='wp_follower max_linear_vel [m/s]; use 0.5 for a first drive')
-    declare_max_acc = DeclareLaunchArgument('max_acc', default_value='10.0', description='wp_follower max_linear_acc [m/s^2]')
-    declare_nav_stack = DeclareLaunchArgument(
-        'nav_stack', default_value='false',
-        description='a navigation stack (robochief_navigation) sends the plans: wp_follower does not listen to /goal_pose')
-    declare_headless = DeclareLaunchArgument(
-        'headless', default_value='false', description='wp_follower without its Qt panel (use on the robot)')
-    declare_avoid_dispatched = DeclareLaunchArgument(
-        'avoid_dispatched', default_value='false',
-        description='avoid obstacles while driving dispatched plans too (a navigation stack: true; fleet plans: false)')
     declare_joy = DeclareLaunchArgument(
         'use_joy',
         default_value='true',
@@ -111,7 +93,7 @@ def generate_launch_description():
     # Vicon publishes in the 'map' frame; wheel odom uses 'odom'.
     plan_frame      = PythonExpression(['"map" if "', use_vicon, '" == "true" else "odom"'])
 
-    # Node namespace for planner/wp_follower only — empty when use_namespace=false.
+    # Node namespace for the planner only — empty when use_namespace=false.
     node_namespace = PythonExpression(['"', robot_name, '" if "', use_namespace, '" == "true" else ""'])
 
     robot_description_content = ParameterValue(Command([
@@ -142,7 +124,7 @@ def generate_launch_description():
 
     # Hardware stack stays at root level so controllers.yaml key matching works.
     # When use_namespace=true, remap the controller's /odom and /cmd_vel outputs
-    # to the namespaced topics so they connect to the namespaced planner/wp_follower.
+    # to the namespaced topics so they connect to the namespaced planner.
     control_node = Node(
         package='controller_manager',
         executable='ros2_control_node',
@@ -216,9 +198,9 @@ def generate_launch_description():
         condition=IfCondition(use_joy),
         parameters=[{
             'device_id': 0,           # /dev/input/js0
-            # rc99's pad rests its yaw stick at -0.06..-0.09, which 0.05 let
+            # The gamepad we use rests its yaw stick at -0.06..-0.09, which 0.05 let
             # through as a constant -0.03..-0.08 rad/s turn that the yaw loop
-            # faithfully tracked (rosbag2_2026_09_29-16_14_18 / -16_40_36).
+            # faithfully tracked.
             'deadzone': 0.12,
             'autorepeat_rate': 20.0,  # keep publishing so teleop does not time out
         }],
@@ -233,8 +215,8 @@ def generate_launch_description():
         remappings=[('/cmd_vel', cmd_vel_topic)],
         parameters=[{
             'require_enable_button': True,
-            # Verified against the actual pad (Xbox Wireless Controller on rc99)
-            # with `jstest --normal /dev/input/js0` on 2026-09-21 -- button/axis
+            # Verified against the actual pad (Xbox Wireless Controller)
+            # with `jstest --normal /dev/input/js0` -- button/axis
             # numbering is driver- and pad-specific, so re-verify the same way if
             # this ever silently stops responding on a different controller.
             'enable_button': 7,            # deadman
@@ -247,8 +229,7 @@ def generate_launch_description():
             # Strafe on in normal mode only. In turbo, any vy loads one rear
             # wheel past its ~176 rad/s limit; the wheel falling short rotates
             # the robot and leaves the yaw loop no headroom, then the stored
-            # correction snaps it the other way on release
-            # (rosbag2_2026_10_06-16_20_05). Do NOT re-enable by remapping
+            # correction snaps it the other way on release. Do NOT re-enable by remapping
             # axis_linear.y to an "unused" axis: axes 4/5 are triggers resting
             # at +1.0 (a constant full-speed strafe) and 6/7 are the d-pad.
             # Restore turbo 12.0 once the mixer keeps wheels within limits.
@@ -262,7 +243,7 @@ def generate_launch_description():
 
     # map -> odom from Vicon, so map -> base_link is the Vicon pose: RViz (fixed
     # frame map) draws the robot where Vicon sees it and goals are in Vicon
-    # coordinates. Needs vicon_subscriber mqtt.launch.py running.
+    # coordinates. Needs a node that publishes vicon_pose_topic.
     vicon_tf_bridge_node = Node(
         package='robochief_ros2_control',
         executable='vicon_map_odom.py',
@@ -311,55 +292,15 @@ def generate_launch_description():
         }],
     )
 
-    wp_follower_node = Node(
-        package='robochief_ros2_control',
-        executable='wp_follower.py',
-        name='wp_follower',
-        namespace=node_namespace,
-        output='screen',
-        condition=IfCondition(use_wp_follower),
-        parameters=[arena_yaml, {
-            # Timed path trajectory, see wp_follower.py / path_trajectory.py.
-            'control_rate':           50.0,
-            'kp_pos':                  1.5,
-            'kp_heading':              2.0,
-            'max_linear_vel':  LaunchConfiguration('max_vel'),
-            'max_linear_acc': LaunchConfiguration('max_acc'),
-            'max_angular_vel':         3.0,
-            'max_angular_acc':         6.0,
-            'max_wheel_speed':       150.0,
-            'max_tracking_error':      0.5,
-            'goal_tolerance_pos':     0.05,
-            'goal_tolerance_heading':  0.1,
-            'use_vicon':             use_vicon,
-            'plan_frame':            plan_frame,
-            'odom_topic':           odom_topic,
-            'vicon_pose_topic':     LaunchConfiguration('vicon_pose_topic'),
-            'cmd_vel_topic':        cmd_vel_topic,
-            'goal_pose_topic':      goal_pose_topic,
-            'avoid':                LaunchConfiguration('avoid'),
-            'avoid_dispatched':     LaunchConfiguration('avoid_dispatched'),
-            'nav_stack':            LaunchConfiguration('nav_stack'),
-            'headless':             LaunchConfiguration('headless'),
-        }],
-    )
-
     return LaunchDescription([
         declare_mock,
         declare_crazyflie_imu,
         declare_vesc_transport,
         declare_rviz,
         declare_planner,
-        declare_wp_follower,
         declare_namespace,
         declare_vicon,
         declare_vicon_pose,
-        declare_avoid,
-        declare_nav_stack,
-        declare_headless,
-        declare_avoid_dispatched,
-        declare_max_vel,
-        declare_max_acc,
         declare_joy,
         robot_state_publisher_node,
         control_node,
@@ -378,5 +319,4 @@ def generate_launch_description():
         vicon_tf_bridge_node,
         rviz_node,
         planner_node,
-        wp_follower_node,
     ])

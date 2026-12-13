@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -20,7 +23,7 @@ TEST(VescPacket, MakeGetValuesSelective) {
 }
 
 // Synthetic reply in the 24-byte layout (the 2026-09-29 capture from VESC 3
-// predates bit 3; replace with a real capture once rc99 runs this mask):
+// predates bit 3; replace with a real capture once the test robot runs this mask):
 // current_motor 0, current_in 0, rpm 0, v_in 39.0 V, tacho 4, id 3.
 static const std::vector<uint8_t> kReply = {
     0x32, 0x00, 0x02, 0x21, 0x8C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -236,7 +239,7 @@ TEST(VescSerialPacket, ParseGetValuesRoundTrip) {
   EXPECT_EQ(out.controller_id, -1);
 
   // Real VESC firmware continues with pid_pos (int32) then controller_id (u8)
-  // at byte 58, and more after it -- 74 bytes on rc07's VESCs.
+  // at byte 58, and more after it -- 74 bytes on our VESCs.
   push_i32(0);                        // pid_pos
   push_u8(3);                         // controller_id
   while (p.size() < 74) push_u8(0xAA);  // trailing fields, ignored

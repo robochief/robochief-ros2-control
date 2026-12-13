@@ -1,11 +1,12 @@
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Depth-aware reverse behavior (<= 0.5 m/s) on the rear RealSense. Does not start the drive.
 
-    ros2 launch robochief_ros2_control backup.launch.py [camera:=true] [cmd_vel_topic:=/rc08/cmd_vel odom_topic:=/rc08/odom]
+    ros2 launch robochief_ros2_control backup.launch.py [camera:=true] [cmd_vel_topic:=/robot/cmd_vel odom_topic:=/robot/odom]
     ros2 topic pub --once /backup/goal std_msgs/Float32 "{data: 0.5}"      # reverse 0.5 m;  0.0 cancels
 
 camera:=true also starts the D455 (depth only, 640x480@15). Leave it false when
-~/realsense_ws or another launch already runs it. Mount extrinsic: node params
-cam_xyz / cam_rpy (default = d455_mapping.launch.py).
+another launch already runs it. Mount extrinsic: node params cam_xyz / cam_rpy.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription

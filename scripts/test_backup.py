@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Offline check of the depth-aware reverse: real Guard + Reverse control law driving a laggy,
 accel-limited omni robot, with depth images RENDERED from a scene (floor + boxes) through the
 D455 model (rear-facing, upside down, blind below min_range). No ROS.   python3 test_backup.py"""

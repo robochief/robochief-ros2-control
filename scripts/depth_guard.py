@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Depth-image -> "how far can I reverse?" for the rear-facing RealSense. No ROS.
 
 The D455 sits at the back edge of the top plate, facing BACKWARD and upside down
-(base_link -> camera_link: x=-0.15, z=0.07, pitch=pi, ~/realsense_ws d455_mapping.launch.py).
+(base_link -> camera_link: x=-0.15, z=0.07, pitch=pi).
 Only a horizontal band of the image rows (`band`, fractions of the height, default the mid 30-80%)
 is used: the rows above are floor right behind the robot, the rows below are ceiling.
 Depth pixels are lifted into base_link with that extrinsic, the floor and everything

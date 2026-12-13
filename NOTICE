@@ -1,0 +1,4 @@
+robochief-ros2-control
+Copyright 2026 TU Dortmund University
+
+udev/99-bitcraze.rules follows Bitcraze's published Crazyflie USB permission rules.

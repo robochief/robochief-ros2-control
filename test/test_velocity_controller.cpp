@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -42,7 +45,7 @@ TEST(VelocityController, reset_clears_state) {
   EXPECT_DOUBLE_EQ(pid.step(0.7, 0.7, 1.0), 0.7);
 }
 
-// The mp1-passthrough config: open-loop translation, closed-loop yaw.
+// The open-loop-translation config: open-loop translation, closed-loop yaw.
 TEST(VelocityController, open_translation_closed_yaw) {
   VelocityController vc;
   vc.set_gains(PidGains{}, PidGains{}, PidGains{4.0, 0.0, 0.0, 0.0});
@@ -96,7 +99,7 @@ TEST(LowPassFilter, attenuates_high_frequency_chatter) {
   // A signal alternating +/-A every sample is about as high-frequency as a
   // fixed-rate loop can produce (Nyquist). A low cutoff relative to the
   // sample rate should collapse its amplitude sharply -- this is the actual
-  // failure mode being fixed: 2026-09-15 rc00 yaw oscillation that persisted
+  // failure mode being fixed: a yaw oscillation seen on the robot that persisted
   // even with kd=0, i.e. noise/micro-vibration entering through the raw
   // measurement itself, not the derivative term.
   LowPassFilter1p f(2.0);  // 2 Hz cutoff
@@ -121,14 +124,14 @@ TEST(LowPassFilter, reset_clears_seeded_value) {
   EXPECT_DOUBLE_EQ(f.step(0.0, 0.01), 0.0);
 }
 
-// Regression test for the 2026-09-15 rc00 incident: a zero setpoint against a
+// Regression test for an oscillation seen on the robot: a zero setpoint against a
 // small, constant, nonzero "measured" (a stand-in for real IMU gyro-z bias --
 // no sensor reads exactly 0 at rest) integrated for ~30s of updates and
 // saturated i_clamp, commanding a real, sustained, unrequested yaw rate with
 // no cmd_vel ever published. deadband must swallow that bias before it ever
 // reaches the integrator.
 TEST(VelocityController, deadband_prevents_windup_from_sensor_bias) {
-  const double bias = 0.005;      // rc00's measured at-rest gyro-z, rad/s
+  const double bias = 0.005;      // measured at-rest gyro-z, rad/s
   const double dt = 0.01;         // 100 Hz, this controller's update_rate
   const int steps = 3000;         // 30 s, roughly how long the incident took
 
@@ -153,7 +156,7 @@ TEST(VelocityController, deadband_prevents_windup_from_sensor_bias) {
   }
 }
 
-// rc99, 2026-09-29 (rosbag2_2026_09_29-17_24_21): a rotation's overshoot left
+// Seen on the robot: a rotation's overshoot left
 // the integral wound (~-1.2 rad/s). Once the gyro settled inside the deadband
 // the integral froze at ~-0.1..-0.2 rad/s and kept commanding a slow creep.
 // With i_leak_tau it drains to ~0 instead; without it, it stays put.
@@ -171,7 +174,7 @@ TEST(VelocityController, integral_leaks_inside_deadband) {
 }
 
 // The leak only moves the integral toward zero: a constant in-band bias
-// cannot build it up from zero (the rc00 rule still holds with the leak on).
+// cannot build it up from zero (the rule above still holds with the leak on).
 TEST(VelocityController, integral_leak_cannot_wind_up_from_bias) {
   AxisPid pid{PidGains{5.5, 15.0, 0.02, 4.0, 0.02, 0.3}};
   double out = 0.0;

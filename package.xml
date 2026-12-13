@@ -3,8 +3,8 @@
 <package format="3">
   <name>robochief_ros2_control</name>
   <version>0.1.0</version>
-  <description>ROS 2 control package for a 3-wheel omni-directional robot using VESCs</description>
-  <maintainer email="aaronxavier999@gmail.com">Aaron Xavier</maintainer>
+  <description>ros2_control hardware interface, controllers and bringup for the RoboChief three-wheel omnidirectional robot</description>
+  <maintainer email="aaron.xavier@tu-dortmund.de">Aaron Xavier</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -26,6 +26,13 @@
   <!-- crazyflie_imu_hardware reads the Crazyflie over USB directly -->
   <depend>libusb-1.0-dev</depend>
 
+  <exec_depend>controller_manager</exec_depend>
+  <exec_depend>joint_state_broadcaster</exec_depend>
+  <exec_depend>velocity_controllers</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
   <exec_depend>imu_sensor_broadcaster</exec_depend>
   <exec_depend>robot_localization</exec_depend>
   <exec_depend>rclpy</exec_depend>
@@ -33,8 +40,6 @@
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>tf_transformations</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
-  <exec_depend>trajectory_msgs</exec_depend>
-  <exec_depend>python3-pyqt5</exec_depend>
   <!-- scripts/crazyflie_imu_bridge.py + test_imu.py: standalone diagnostics only -->
   <exec_depend>python3-zmq</exec_depend>
   <!-- Xbox joystick teleop in bringup.launch.py -->
@@ -42,8 +47,6 @@
   <exec_depend>teleop_twist_joy</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
-  <test_depend>ament_lint_auto</test_depend>
-  <test_depend>ament_lint_common</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

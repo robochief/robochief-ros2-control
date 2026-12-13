@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Publishes the arena boundary as a static LINE_STRIP on /arena_boundary.
 
-ponytail: display only, despite the name -- it enforces nothing. The real check is
-wp_follower.in_bounds() (rejects waypoints outside arena.yaml). Marked for removal:
-drop it (and its bringup/CMake entries) once nobody uses the RViz rectangle.
+Display only, despite the file name: it enforces nothing.
 """
 
 import rclpy

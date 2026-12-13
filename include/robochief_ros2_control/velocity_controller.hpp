@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <algorithm>
@@ -12,7 +15,7 @@ namespace robochief_ros2_control {
 /// composes with omni_kinematics the same way.
 ///
 /// With all gains 0 this is a passthrough (u = setpoint), so an axis left at
-/// zero gains is exactly open-loop -- that is how the mp1-passthrough variant
+/// zero gains is exactly open-loop -- that is how the open-loop translation config
 /// runs translation while closing the loop on yaw only.
 struct PidGains {
   double kp{0.0};
@@ -23,12 +26,12 @@ struct PidGains {
   // the integral. Without this, a real sensor's steady-state bias (an IMU
   // gyro-z never reads exactly 0 at rest) integrates forever and eventually
   // saturates i_clamp, commanding a real, sustained, unrequested wheel
-  // velocity -- this happened on rc00 on 2026-09-15 within ~30s of activation,
+  // velocity -- this happened on the robot within ~30s of activation,
   // with no cmd_vel ever published. 0.0 (the old, unsafe default) disables it.
   double deadband{0.0};
   // Time constant (s) with which the integral drains toward zero while the
   // error sits inside the deadband; <= 0 freezes it there instead (the old
-  // behaviour). Freezing left rc99 holding the wind-up from a rotation's
+  // behaviour). Freezing left the test robot holding the wind-up from a rotation's
   // overshoot (+-0.1..0.2 rad/s) after the robot stopped, commanding a slow
   // creep the deadband then hid from the integral forever. Draining only ever
   // moves the integral toward zero, so it cannot wind up from gyro bias.
@@ -128,7 +131,7 @@ private:
 };
 
 /// Body-velocity controller: per-axis feedforward + PID on vx / vy / vyaw.
-/// The mp1-passthrough config sets vx/vy gains to 0 (open-loop translation) and
+/// The open-loop-translation config sets vx/vy gains to 0 (open-loop translation) and
 /// nonzero vyaw gains (closed-loop yaw), with vyaw feedback taken from the IMU
 /// gyro-z reported in the MP1 uplink.
 class VelocityController {

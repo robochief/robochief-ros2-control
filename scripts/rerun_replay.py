@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Replay a robochief bag in Rerun: URDF + velocity arrows + command-vs-actual plots.
 
-    source /opt/ros/humble/setup.bash && source ~/Works/robochief_ws/install/setup.bash
-    python3 scripts/rerun_replay.py ~/rosbag2_2026_09_29-17_24_21
+    source /opt/ros/humble/setup.bash && source ~/robochief_ws/install/setup.bash
+    python3 scripts/rerun_replay.py BAG
     python3 scripts/rerun_replay.py BAG --save run.rrd     # write a file instead of spawning
 
 Three velocities, each in the body frame, per axis (vx, vy, wz):

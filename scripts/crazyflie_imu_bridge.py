@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Bridge a Crazyflie/Bolt's onboard gyro+accel to CrazyflieImuHardware.
 
     scripts/crazyflie_imu_bridge.py [uri] [period_ms]

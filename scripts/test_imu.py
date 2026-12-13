@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Log accel+gyro off crazyflie_imu_bridge.py's loopback ZMQ link and report rate.
 
     scripts/test_imu.py [duration_s] [--port PORT] [--csv PATH]

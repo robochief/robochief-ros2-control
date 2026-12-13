@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Resolve pole_pairs / gear_ratio by comparing commanded, ERPM-derived and
 physically measured wheel RPM.
 

@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include "robochief_ros2_control/vesc_transport.hpp"
 
 #include <errno.h>
@@ -22,7 +25,7 @@ constexpr uint8_t kHostId = 100;
 
 // A telemetry request is abandoned if its reply has not arrived within this
 // long, and the round-robin moves on -- this is purely how long a DEAD wheel
-// may hold up the other two. Measured on rc99 (2026-09-29): 1.0 ms median,
+// may hold up the other two. Measured on the robot: 1.0 ms median,
 // 1.08 ms p99, 1.16 ms worst round trip, so 5 ms never abandons a healthy one.
 constexpr int64_t kTelemTimeoutNs = 5000000LL;
 

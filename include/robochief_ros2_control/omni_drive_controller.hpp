@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <atomic>
@@ -90,7 +93,7 @@ private:
   // care that it's currently CrazyflieImuHardware); translation stays
   // open-loop (vx/vy gains default 0). No feedforward yet (no slip_feedforward
   // / budget_wheels on this branch) -- deliberately deferred, see the
-  // mp1-passthrough branch for that half once this closes the loop.
+  // open-loop-translation branch for that half once this closes the loop.
   //
   // Dynamic reconfigure: gyro_z_sign, yaw_filter_hz, i_clamp, yaw_deadband,
   // i_leak_tau, imu_timeout, pid_vx/vy/vyaw are live-settable via `ros2 param set` while active -- see
@@ -142,7 +145,7 @@ private:
   // Debug: the body twist right after the PID, on "~/controlled_cmd". Lets a
   // bag/echo compare the controller's own output against the final per-wheel
   // commands in /joint_states -- this is exactly what let us trace where yaw
-  // chatter entered the pipeline on the mp1-passthrough branch.
+  // chatter entered the pipeline.
   std::shared_ptr<realtime_tools::RealtimePublisher<geometry_msgs::msg::TwistStamped>>
     rt_debug_controlled_pub_;
 };

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
+# Copyright 2026 TU Dortmund University
+# SPDX-License-Identifier: Apache-2.0
 """Live Rerun plots of the running robot, for tuning: command vs response per axis.
 
-    source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=130
+    source /opt/ros/humble/setup.bash
     python3 scripts/rerun_live.py            # from the laptop, robot stack running
 
 Plots (body frame):
@@ -11,7 +13,7 @@ Plots (body frame):
 Every parameter change on omni_drive_controller (`ros2 param set ...`) is logged as a
 text event on the same timeline, so a step in the plots lines up with the gain that caused it.
 
-Timestamps are the laptop's receive time (ponytail: one clock for all topics; robot
+Timestamps are the laptop's receive time (one clock for all topics; robot
 header stamps would need clock sync. Wi-Fi adds a few ms of jitter, fine for eyeballing).
 """
 import time

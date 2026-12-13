@@ -1,7 +1,0 @@
-# Example waypoint file for wp_follower.py
-# yaw is in radians and optional — omit it to have heading inferred from chord direction.
-waypoints:
-  - {x:  1.0, y:  0.0, yaw: 0.0}
-  - {x:  2.0, y:  1.0}
-  - {x:  3.0, y:  0.5, yaw: -0.785}
-  - {x:  4.0, y:  0.0, yaw:  0.0}

@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include "robochief_ros2_control/crazyflie_imu_hardware.hpp"
 
 #include <libusb.h>

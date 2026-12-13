@@ -14,7 +14,7 @@
 # the wheel twist covariance (omni_drive_controller twist_covariance_diagonal,
 # 0.001) to the accel covariance (imu_broadcaster, 0.05). With the wheels this
 # confident it mostly follows them; raise the wheel covariance to trust the
-# accelerometer more. ponytail: static covariances, no slip detection.
+# accelerometer more. Static covariances, no slip detection.
 
 ekf_velocity:
   ros__parameters:

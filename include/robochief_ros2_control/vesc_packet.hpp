@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <array>
@@ -23,7 +26,7 @@ constexpr uint8_t kCommGetValuesSelective = 50;
 // Bits follow COMM_GET_VALUES' field order: 2 avg motor current, 3 avg input
 // current, 7 rpm, 8 v_in, 13 tachometer, 17 controller_id. The reply is 24
 // bytes, i.e. 4 FILL_RX_BUFFER frames + 1 PROCESS_RX_BUFFER, against 12 frames
-// for a full GET_VALUES. Without bit 3 (20 bytes, 3 + 1 frames) rc99 measured
+// for a full GET_VALUES. Without bit 3 (20 bytes, 3 + 1 frames) the test robot measured
 // 333 Hz/wheel at 1.0 ms round trip, vs 142 Hz/wheel at 2.4 ms for the full
 // reply (2026-09-29); re-measure the rate with bit 3 on.
 constexpr uint32_t kTelemetryMask =

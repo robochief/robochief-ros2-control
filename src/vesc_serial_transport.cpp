@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include "robochief_ros2_control/vesc_serial_transport.hpp"
 
 #include <errno.h>
@@ -173,7 +176,7 @@ void VescSerialTransport::rx_thread_fn() {
   // Requests in flight at once. One: the reply to read next always belongs
   // to the only outstanding request, so attribution cannot desync.
   //
-  // Why not pipeline (this was 2, with a 5 ms timeout). Measured on rc07,
+  // Why not pipeline (this was 2, with a 5 ms timeout). Measured on the robot,
   // 2026-09-28, from vesc/telemetry_stamp_N in the running stack:
   //   2 in flight, 5 ms timeout :  17-29 Hz/wheel, ~150 gaps per 20 s, nearly
   //                                all exactly ~100 ms, worst 324 ms
@@ -198,7 +201,7 @@ void VescSerialTransport::rx_thread_fn() {
   // The VESC itself is not the problem: a standalone test interleaving
   // SET_RPM x3 at 200 Hz with the GET_VALUES round-robin lost 0 replies.
   // An earlier note here described CAN telemetry going dead for ~1 s after
-  // hammering the USB-direct wheel; on rc07 that did not reproduce when the
+  // hammering the USB-direct wheel; that did not reproduce when the
   // port was reopened between runs, so it may be state carried on the open
   // fd rather than inside the VESC. Unconfirmed either way.
   constexpr size_t kMaxInFlight = 1;

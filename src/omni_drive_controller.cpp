@@ -1,3 +1,6 @@
+// Copyright 2026 TU Dortmund University
+// SPDX-License-Identifier: Apache-2.0
+
 #include "robochief_ros2_control/omni_drive_controller.hpp"
 
 #include <chrono>
@@ -314,8 +317,8 @@ controller_interface::return_type OmniDriveController::update(
   // let go of the deadman (teleop_twist_joy sends one zero twist, then goes
   // silent until the timeout above), or is holding it with the sticks
   // centred. An integral carried across that point is a correction for a
-  // manoeuvre that is over -- after a rotation it left rc99 creeping at
-  // standstill (rosbag2_2026_09_29-17_24_21). Only the integral: the
+  // manoeuvre that is over -- after a rotation it left the test robot creeping at
+  // standstill. Only the integral: the
   // derivative keeps its previous error, and P still holds zero rate.
   const bool cmd_zero = body_cmd.vx == 0.0 && body_cmd.vy == 0.0 && body_cmd.wz == 0.0;
 
