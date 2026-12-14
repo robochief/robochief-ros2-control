@@ -160,7 +160,7 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
 
   // Build publishers
   if (publish_odom_) {
-    auto pub = node->create_publisher<nav_msgs::msg::Odometry>("/odom", rclcpp::QoS(10));
+    auto pub = node->create_publisher<nav_msgs::msg::Odometry>("odom", rclcpp::QoS(10));
     rt_odom_pub_ =
       std::make_shared<realtime_tools::RealtimePublisher<nav_msgs::msg::Odometry>>(pub);
   }
@@ -178,7 +178,7 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
   // Subscriber
   if (use_stamped_vel_) {
     sub_twist_stamped_ = node->create_subscription<geometry_msgs::msg::TwistStamped>(
-      "/cmd_vel", rclcpp::QoS(10),
+      "cmd_vel", rclcpp::QoS(10),
       [this](const geometry_msgs::msg::TwistStamped::SharedPtr msg) {
         TwistCmd cmd;
         cmd.linear_x  = msg->twist.linear.x;
@@ -189,7 +189,7 @@ controller_interface::CallbackReturn OmniDriveController::on_configure(
       });
   } else {
     sub_twist_ = node->create_subscription<geometry_msgs::msg::Twist>(
-      "/cmd_vel", rclcpp::QoS(10),
+      "cmd_vel", rclcpp::QoS(10),
       [this, node](const geometry_msgs::msg::Twist::SharedPtr msg) {
         TwistCmd cmd;
         cmd.linear_x  = msg->linear.x;
